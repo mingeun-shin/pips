@@ -1,0 +1,287 @@
+import AppKit
+import XCTest
+@testable import Pips
+
+final class QueueTests: XCTestCase {
+    func testShuffleKeepsCurrentPlaysEverythingAndRestoresOrder() {
+        var queue = Queue()
+        let ids = (1...200).map(Int64.init)
+        queue.play(ids, at: 50, shuffled: false)
+        queue.setShuffled(true)
+        XCTAssertEqual(queue.current, 51)
+        XCTAssertEqual(queue.cursor, 0)
+        XCTAssertNotEqual(queue.items, ids)
+        XCTAssertEqual(queue.items.sorted(), ids)
+        XCTAssertTrue(queue.advance())
+        let current = queue.current
+        queue.setShuffled(false)
+        XCTAssertEqual(queue.items, ids)
+        XCTAssertEqual(queue.current, current)
+    }
+
+    func testInsertedTracksFollowTheirNeighbourWhenShuffleTurnsOff() {
+        var queue = Queue()
+        queue.play([1, 2, 3, 4], at: 1, shuffled: true)
+        queue.playNext([8, 9])
+        queue.append([7])
+        XCTAssertEqual(Array(queue.items[0...2]), [2, 8, 9])
+        queue.setShuffled(false)
+        XCTAssertEqual(queue.items, [1, 2, 8, 9, 3, 4, 7])
+        XCTAssertEqual(queue.cursor, 1)
+    }
+
+    func testRepeatsRemoveAndClear() {
+        var queue = Queue()
+        queue.play([5, 5, 6, 5], at: 2, shuffled: false)
+        queue.remove([0, 2])  // 2 is playing and stays
+        XCTAssertEqual(queue.items, [5, 6, 5])
+        XCTAssertEqual(queue.current, 6)
+        queue.clearUpcoming()
+        XCTAssertEqual(queue.items, [5, 6])
+        XCTAssertFalse(queue.advance())
+        XCTAssertTrue(queue.goBack())
+        XCTAssertFalse(queue.goBack())
+    }
+}
+
+class TemporaryLibraryTest: XCTestCase {
+    var folder: URL!
+    var library: Library!
+
+    override func setUpWithError() throws {
+        let raw = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        try FileManager.default.createDirectory(at: raw.appending(path: "music/sub"), withIntermediateDirectories: true)
+        folder = URL(fileURLWithPath: Importer.canonical(raw.path))
+        library = try Library(path: folder.appending(path: "library.sqlite").path)
+    }
+
+    override func tearDownWithError() throws {
+        library = nil
+        try FileManager.default.removeItem(at: folder)
+    }
+
+    var music: String { folder.appending(path: "music").path }
+
+    @discardableResult
+    func makeWAV(_ name: String, seconds: Double = 0.4) throws -> String {
+        let bytes = UInt32(8000 * seconds) * 2
+        var data = Data("RIFF".utf8)
+        func put<T: FixedWidthInteger>(_ value: T) { withUnsafeBytes(of: value.littleEndian) { data.append(contentsOf: $0) } }
+        put(36 + bytes); data.append(Data("WAVEfmt ".utf8)); put(UInt32(16)); put(UInt16(1)); put(UInt16(1))
+        put(UInt32(8000)); put(UInt32(16000)); put(UInt16(2)); put(UInt16(16)); data.append(Data("data".utf8)); put(bytes)
+        data.append(Data(count: Int(bytes)))
+        let path = music + "/" + name
+        try data.write(to: URL(fileURLWithPath: path))
+        return path
+    }
+
+    @discardableResult
+    func scan(_ paths: [String]) async throws -> Importer.Progress {
+        var importer = try Importer(databasePath: library.path) { _ in }
+        let progress = try await importer.run(paths)
+        library.invalidate()
+        return progress
+    }
+
+    func all(_ query: String = "") throws -> [Track] { try library.ids(matching: query, sort: .title).compactMap(library.track) }
+}
+
+final class LibraryTests: TemporaryLibraryTest {
+    func testRescanSkipsUnchangedMarksMissingAndKeepsIDs() async throws {
+        try makeWAV("a.wav"); let b = try makeWAV("sub/b.wav")
+        try Data("not audio".utf8).write(to: URL(fileURLWithPath: music + "/broken.mp3"))
+        try library.addSource(music)
+        var progress = try await scan([music])
+        XCTAssertEqual([progress.imported, progress.unchanged, progress.failed], [2, 0, 1])
+        XCTAssertEqual(progress.failures, [music + "/broken.mp3"])
+        progress = try await scan([b, music])  // the same file twice must not duplicate
+        XCTAssertEqual([progress.imported, progress.unchanged], [0, 3])
+        XCTAssertEqual(try all().count, 2)
+        let id = try all("b").first?.id
+
+        try FileManager.default.removeItem(atPath: b)
+        try await scan([music])
+        XCTAssertEqual(try all().map(\.available), [true, false])
+        try makeWAV("sub/b.wav")
+        try await scan([music])
+        XCTAssertEqual(try all("b").first?.id, id)
+        XCTAssertEqual(try all("b").first?.available, true)
+    }
+
+    func testDisconnectedFolderAndCancelledScanEraseNothing() async throws {
+        try makeWAV("a.wav"); try library.addSource(music); try await scan([music])
+        let id = try all()[0].id
+        let moved = folder.appending(path: "moved").path
+        try FileManager.default.moveItem(atPath: music, toPath: moved)
+        try await scan([music])
+        XCTAssertEqual(try all().map(\.available), [true])
+
+        try library.relink(music, to: moved)
+        XCTAssertEqual(try all().map(\.id), [id])
+        XCTAssertEqual(try all().map(\.path), [moved + "/a.wav"])
+        XCTAssertEqual(try library.sources(), [moved])
+
+        try FileManager.default.removeItem(atPath: moved + "/a.wav")
+        let path = library.path
+        let cancelled = Task { [moved] in
+            withUnsafeCurrentTask { $0?.cancel() }
+            var importer = try Importer(databasePath: path) { _ in }
+            _ = try await importer.run([moved])
+        }
+        try await cancelled.value
+        XCTAssertEqual(try all().map(\.available), [true])
+    }
+
+    func testNestedFoldersCollapseAndLooseFilesAreKnown() async throws {
+        try library.addSource(music + "/sub"); try library.addSource(music); try library.addSource(music + "/sub")
+        XCTAssertEqual(try library.sources(), [music])
+        let loose = folder.appending(path: "loose.wav").path
+        try FileManager.default.moveItem(atPath: makeWAV("x.wav"), toPath: loose)
+        try await scan([loose])
+        XCTAssertEqual(try library.looseFiles(), [loose])
+    }
+
+    func testSearchMatchesPrefixesAcrossFields() throws {
+        for (i, t) in [("Slow Dancing", "Joji", "Ballads 1"), ("聞きましょう", "国際交流基金", "いろどり"), ("Déjà \"Vu\"", "Beyoncé", "B'Day")].enumerated() {
+            try library.db.run("INSERT INTO tracks(path,title,artist,album,disc,number,duration,size,mtime) VALUES(?,?,?,?,0,0,1,1,1)", ["/\(i)", t.0, t.1, t.2])
+        }
+        for (query, count) in [("jo ball", 1), ("BALLADS jo", 1), ("oji", 0), ("beyonce deja", 1), ("\"vu\"", 1), ("b'd", 1), ("国際", 1), ("- *", 3), ("jo OR", 0)] {
+            XCTAssertEqual(try all(query).count, count, query)
+        }
+    }
+
+    func testSearchStaysFastAt100kTracks() throws {
+        let words = (0..<4000).map { i in ["ka", "mo", "ri", "ta", "el", "so"][i % 6] + ["ver", "lun", "dra", "min"][i % 4] + String(i, radix: 26) }
+        try library.db.transaction {
+            for i in 0..<100_000 {
+                try library.db.run("INSERT INTO tracks(path,title,artist,album,disc,number,duration,size,mtime) VALUES(?,?,?,?,0,?,1,1,1)",
+                                   ["/\(i)", words[i % 4000] + " " + words[i * 7 % 4000], words[i / 25 % 4000], words[i / 12 % 4000], i % 12])
+            }
+        }
+        var times: [Double] = []
+        for i in 0..<100 {
+            let query = i % 10 == 0 ? "zzz" : i % 3 == 0 ? String(words[i].prefix(1)) : i % 3 == 1 ? String(words[i * 31].prefix(4)) : "\(words[i].prefix(2)) \(words[i * 17].prefix(3))"
+            let start = Date()
+            _ = try library.ids(matching: query, sort: .artist)
+            times.append(-start.timeIntervalSinceNow * 1000)
+        }
+        print("SEARCH first(cold) \(times[0]) ms, p95 \(times.sorted()[94]) ms")
+        XCTAssertLessThan(times.sorted()[94], 100)
+    }
+}
+
+@MainActor
+final class PlayerTests: TemporaryLibraryTest {
+    func wait(_ what: String, _ condition: @escaping () -> Bool) async throws {
+        for _ in 0..<100 { if condition() { return }; try await Task.sleep(for: .milliseconds(50)) }
+        XCTFail("timed out: \(what)")
+    }
+
+    func testAdvancesPastBadFilesStopsAtEndAndRestarts() async throws {
+        try makeWAV("1.wav"); let gone = try makeWAV("2.wav"); let corrupt = try makeWAV("3.wav"); try makeWAV("4.wav")
+        try await scan([music])
+        try FileManager.default.removeItem(atPath: gone)
+        try Data("garbage".utf8).write(to: URL(fileURLWithPath: corrupt))
+        let player = Player(library: library)
+        player.volume = 0; player.shuffle = false
+        let ids = try all().map(\.id)
+        player.play(ids, at: 0)
+        try await wait("end of queue") { !player.isPlaying }
+        XCTAssertEqual(player.track?.id, ids[3])
+        XCTAssertEqual(Set(player.errors.keys), [ids[1], ids[2]])
+        player.toggle()
+        XCTAssertEqual(player.track?.id, ids[0])
+        XCTAssertTrue(player.isPlaying)
+        player.pause()
+    }
+
+    func testShuffleToggleDoesNotInterruptPlayback() async throws {
+        for i in 1...5 { try makeWAV("\(i).wav", seconds: 20) }
+        try await scan([music])
+        let player = Player(library: library)
+        player.volume = 0; player.shuffle = false
+        player.play(try all().map(\.id), at: 2)
+        try await wait("audio") { player.elapsed > 0.3 }
+        let track = player.track?.id, before = player.elapsed
+        player.shuffle = true
+        XCTAssertEqual(player.track?.id, track)
+        XCTAssertGreaterThanOrEqual(player.elapsed, before)
+        player.shuffle = false
+        XCTAssertEqual(player.queue.items, try all().map(\.id))
+        player.pause()
+    }
+
+    func testEveryAdvertisedFormatImportsAndPlays() async throws {
+        let wav = try makeWAV("source.wav", seconds: 3)
+        for (name, args) in [("aac.m4a", ["-f", "m4af", "-d", "aac"]), ("alac.m4a", ["-f", "m4af", "-d", "alac"]),
+                             ("x.flac", ["-f", "flac", "-d", "flac"]), ("x.aiff", ["-f", "AIFF", "-d", "BEI16"])] {
+            let process = try Process.run(URL(fileURLWithPath: "/usr/bin/afconvert"), arguments: args + [wav, music + "/" + name])
+            process.waitUntilExit()
+        }
+        try await scan([music])
+        let tracks = try all()
+        XCTAssertEqual(tracks.count, 5)
+        let player = Player(library: library)
+        player.volume = 0; player.shuffle = false
+        for track in tracks {
+            player.play([track.id], at: 0)
+            try await wait(track.title) { player.elapsed > 0.1 }
+            XCTAssertNil(player.errors[track.id], track.title)
+        }
+        player.pause()
+    }
+
+    /// Set SNAPSHOT_DIR to save pictures of the window.
+    func testWindowRendersAndIsReleasedOnClose() async throws {
+        _ = NSApplication.shared
+        let songs = [("WANTED U", "Joji", "BALLADS 1"), ("SLOW DANCING IN THE DARK", "Joji", "BALLADS 1"), ("Doja", "Central Cee", "Doja"),
+                     ("聞きましょう", "国際交流基金", "いろどり"), ("봄날", "방탄소년단", "You Never Walk Alone"), ("The Absence of Adepti", "Yu-Peng Chen", "Jade Moon Upon a Sea of Clouds")]
+        let file = try makeWAV("a.wav", seconds: 214)
+        let app = try AppController(libraryPath: library.path)
+        func snapshot(_ name: String) throws {
+            guard let directory = ProcessInfo.processInfo.environment["SNAPSHOT_DIR"], let view = app.window?.window?.contentView else { return }
+            view.layoutSubtreeIfNeeded()
+            let image = try XCTUnwrap(NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: Int(view.bounds.width) * 2, pixelsHigh: Int(view.bounds.height) * 2,
+                bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0))
+            image.size = view.bounds.size
+            view.cacheDisplay(in: view.bounds, to: image)
+            try XCTUnwrap(image.representation(using: .png, properties: [:])).write(to: URL(fileURLWithPath: "\(directory)/\(name).png"))
+        }
+        app.showWindow()
+        try snapshot("empty")
+        for i in 0..<30 {
+            let s = songs[i % songs.count], path = i < 6 ? "\(music)/\(i).wav" : "\(music)/missing\(i).wav"
+            if i < 6 { try FileManager.default.linkItem(atPath: file, toPath: path) }
+            try app.library.db.run("INSERT INTO tracks(path,title,artist,album,disc,number,duration,size,mtime,available) VALUES(?,?,?,?,0,?,214,1,1,?)", [path, s.0, s.1, s.2, i, i == 29 ? 0 : 1])
+        }
+        app.library.invalidate()
+        app.window?.libraryChanged()
+        app.player.volume = 0; app.player.shuffle = true
+        let ids = try app.library.ids(matching: "", sort: .artist)
+        for (name, i) in [("latin", 2), ("japanese", 4), ("korean", 5)] {
+            app.player.play(ids, at: try XCTUnwrap(ids.firstIndex(of: Int64(i))))
+            try await wait(name) { app.player.elapsed > 0.1 }
+            app.player.seek(to: 80)
+            try await wait("seek") { app.player.elapsed >= 80 }
+            app.window?.refresh()
+            try snapshot(name)
+        }
+        app.window?.showQueue()
+        try snapshot("queue")
+        func cells(_ view: NSView) -> [TrackCell] { (view as? TrackCell).map { [$0] } ?? view.subviews.flatMap(cells) }
+        let content = try XCTUnwrap(app.window?.window?.contentView)
+        XCTAssertEqual(try XCTUnwrap(cells(content).first).frame.width, content.bounds.width, "rows must line up with the headers")
+
+        weak var closed = app.window
+        for _ in 0..<50 {
+            app.window?.window?.close()
+            try await wait("window release") { app.window == nil }
+            app.showWindow()
+        }
+        XCTAssertTrue(app.browse.showsQueue)
+        app.window?.window?.close()
+        try await wait("first window freed") { closed == nil }
+        XCTAssertTrue(app.player.isPlaying)
+        app.player.pause()
+    }
+}

@@ -1,0 +1,194 @@
+import Foundation
+import SQLite3
+
+struct Track {
+    var id: Int64 = 0
+    var path: String
+    var title: String
+    var artist: String
+    var album: String
+    var disc: Int
+    var number: Int
+    var duration: Double
+    var size: Int64
+    var mtime: Double
+    var available = true
+}
+
+struct DatabaseError: LocalizedError {
+    let message: String
+    var errorDescription: String? { message }
+}
+
+final class Database {
+    private var handle: OpaquePointer?
+    private var statements: [String: OpaquePointer] = [:]
+
+    init(path: String) throws {
+        guard sqlite3_open_v2(path, &handle, SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE | SQLITE_OPEN_FULLMUTEX, nil) == SQLITE_OK else {
+            throw error()
+        }
+        sqlite3_busy_timeout(handle, 5000)
+        try run("PRAGMA journal_mode=WAL")
+        try run("PRAGMA cache_size=-1024")
+    }
+
+    deinit {
+        statements.values.forEach { sqlite3_finalize($0) }
+        sqlite3_close(handle)
+    }
+
+    private func error() -> DatabaseError { DatabaseError(message: String(cString: sqlite3_errmsg(handle))) }
+
+    func run(_ sql: String, _ args: [Any] = [], row: ((Row) -> Void)? = nil) throws {
+        var statement = statements[sql]
+        if statement == nil {
+            guard sqlite3_prepare_v3(handle, sql, -1, UInt32(SQLITE_PREPARE_PERSISTENT), &statement, nil) == SQLITE_OK else { throw error() }
+            statements[sql] = statement
+        }
+        defer { sqlite3_reset(statement); sqlite3_clear_bindings(statement) }
+        for (i, arg) in args.enumerated() {
+            let n = Int32(i + 1)
+            switch arg {
+            case let v as String: sqlite3_bind_text(statement, n, v, -1, unsafeBitCast(-1, to: sqlite3_destructor_type.self))
+            case let v as Int64: sqlite3_bind_int64(statement, n, v)
+            case let v as Int: sqlite3_bind_int64(statement, n, Int64(v))
+            case let v as Double: sqlite3_bind_double(statement, n, v)
+            default: preconditionFailure("unsupported binding \(type(of: arg))")
+            }
+        }
+        while true {
+            switch sqlite3_step(statement) {
+            case SQLITE_ROW: row?(Row(statement: statement))
+            case SQLITE_DONE: return
+            default: throw error()
+            }
+        }
+    }
+
+    func transaction(_ body: () throws -> Void) throws {
+        try run("BEGIN IMMEDIATE")
+        do { try body(); try run("COMMIT") } catch { try? run("ROLLBACK"); throw error }
+    }
+
+    struct Row {
+        let statement: OpaquePointer?
+        func int(_ i: Int32) -> Int64 { sqlite3_column_int64(statement, i) }
+        func double(_ i: Int32) -> Double { sqlite3_column_double(statement, i) }
+        func string(_ i: Int32) -> String { sqlite3_column_text(statement, i).map { String(cString: $0) } ?? "" }
+    }
+}
+
+enum Sort: String, CaseIterable {
+    case title, artist, album
+
+    var columns: String {
+        switch self {
+        case .title: "title COLLATE NOCASE, path"
+        case .artist: "artist COLLATE NOCASE, album COLLATE NOCASE, disc, number, path"
+        case .album: "album COLLATE NOCASE, disc, number, path"
+        }
+    }
+}
+
+/// Tracks are identified by canonical path. Audio files are only ever read.
+final class Library {
+    let path: String
+    let db: Database
+    private var sorted: [Int64] = []
+    private var sortedBy: Sort?
+
+    init(path: String) throws {
+        self.path = path
+        db = try Database(path: path)
+        var version: Int64 = 0
+        try db.run("PRAGMA user_version") { version = $0.int(0) }
+        guard version <= 1 else { throw DatabaseError(message: "This library was made by a newer version of the player.") }
+        if version == 0 { try createSchema() }
+    }
+
+    private func createSchema() throws {
+        try db.transaction {
+            try db.run("CREATE TABLE sources(path TEXT PRIMARY KEY) WITHOUT ROWID")
+            try db.run("""
+                CREATE TABLE tracks(id INTEGER PRIMARY KEY, path TEXT NOT NULL UNIQUE, title TEXT NOT NULL,
+                artist TEXT NOT NULL, album TEXT NOT NULL, disc INTEGER NOT NULL, number INTEGER NOT NULL,
+                duration REAL NOT NULL, size INTEGER NOT NULL, mtime REAL NOT NULL, available INTEGER NOT NULL DEFAULT 1)
+                """)
+            for sort in Sort.allCases { try db.run("CREATE INDEX by_\(sort.rawValue) ON tracks(\(sort.columns))") }
+            try db.run("""
+                CREATE VIRTUAL TABLE search USING fts5(title, artist, album, content='tracks', content_rowid='id',
+                tokenize='unicode61 remove_diacritics 2', prefix='1 2')
+                """)
+            let add = "INSERT INTO search(rowid,title,artist,album) VALUES(new.id,new.title,new.artist,new.album);"
+            let drop = "INSERT INTO search(search,rowid,title,artist,album) VALUES('delete',old.id,old.title,old.artist,old.album);"
+            try db.run("CREATE TRIGGER track_added AFTER INSERT ON tracks BEGIN \(add) END")
+            try db.run("CREATE TRIGGER track_removed AFTER DELETE ON tracks BEGIN \(drop) END")
+            try db.run("CREATE TRIGGER track_changed AFTER UPDATE OF title,artist,album ON tracks BEGIN \(drop) \(add) END")
+            try db.run("PRAGMA user_version=1")
+        }
+    }
+
+    /// Call after an import writes through its own connection.
+    func invalidate() { sortedBy = nil }
+
+    /// Every query term must start a word in the title, artist or album.
+    func ids(matching query: String, sort: Sort) throws -> [Int64] {
+        if sortedBy != sort {
+            sorted.removeAll(keepingCapacity: true)
+            try db.run("SELECT id FROM tracks ORDER BY \(sort.columns)") { self.sorted.append($0.int(0)) }
+            sortedBy = sort
+        }
+        let terms = query.split(whereSeparator: \.isWhitespace).filter { $0.contains { $0.isLetter || $0.isNumber } }
+        guard !terms.isEmpty else { return sorted }
+        let match = terms.map { "\"\($0.replacingOccurrences(of: "\"", with: "\"\""))\"*" }.joined(separator: " ")
+        var hits = Set<Int64>()
+        try db.run("SELECT rowid FROM search WHERE search MATCH ?", [match]) { hits.insert($0.int(0)) }
+        // Filtering the sorted list is about 4x faster than having SQLite sort the matches.
+        return hits.isEmpty ? [] : sorted.filter(hits.contains)
+    }
+
+    func track(_ id: Int64) -> Track? {
+        var track: Track?
+        try? db.run("SELECT id,path,title,artist,album,disc,number,duration,size,mtime,available FROM tracks WHERE id=?", [id]) {
+            track = Track(id: $0.int(0), path: $0.string(1), title: $0.string(2), artist: $0.string(3), album: $0.string(4),
+                          disc: Int($0.int(5)), number: Int($0.int(6)), duration: $0.double(7), size: $0.int(8),
+                          mtime: $0.double(9), available: $0.int(10) != 0)
+        }
+        return track
+    }
+
+    func sources() throws -> [String] {
+        var paths: [String] = []
+        try db.run("SELECT path FROM sources ORDER BY path") { paths.append($0.string(0)) }
+        return paths
+    }
+
+    /// Files added one by one, outside every source folder.
+    func looseFiles() throws -> [String] {
+        var paths: [String] = []
+        try db.run("SELECT path FROM tracks WHERE NOT EXISTS(SELECT 1 FROM sources s WHERE tracks.path >= s.path||'/' AND tracks.path < s.path||'0')") {
+            paths.append($0.string(0))
+        }
+        return paths
+    }
+
+    /// Overlapping folders collapse into the outermost one.
+    func addSource(_ folder: String) throws {
+        if try sources().contains(where: { folder == $0 || folder.hasPrefix($0 + "/") }) { return }
+        try db.transaction {
+            try db.run("DELETE FROM sources WHERE path >= ?||'/' AND path < ?||'0'", [folder, folder])
+            try db.run("INSERT INTO sources VALUES(?)", [folder])
+        }
+    }
+
+    /// Points a moved folder at its new location, keeping track IDs.
+    func relink(_ old: String, to new: String) throws {
+        try db.transaction {
+            try db.run("UPDATE OR IGNORE tracks SET path=?||substr(path,length(?)+1) WHERE path >= ?||'/' AND path < ?||'0'", [new, old, old, old])
+            try db.run("DELETE FROM sources WHERE path=?", [old])
+        }
+        try addSource(new)
+        invalidate()
+    }
+}

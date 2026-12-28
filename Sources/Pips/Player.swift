@@ -1,0 +1,243 @@
+import AVFoundation
+import CoreAudio
+import MediaPlayer
+
+/// One AVPlayer with one item at a time. Knows nothing about windows.
+@MainActor
+final class Player {
+    private let av = AVPlayer()
+    private let library: Library
+    private var statusObserver: NSKeyValueObservation?
+    private var endObservers: [NSObjectProtocol] = []
+    private var outputDevice = Player.defaultOutput()
+    private(set) var queue = Queue()
+    private(set) var track: Track?
+    private(set) var isPlaying = false
+    private(set) var errors: [Int64: String] = [:]
+    private var reachedEnd = false
+    var onChange: () -> Void = {}
+
+    var shuffle = UserDefaults.standard.bool(forKey: "shuffle") {
+        didSet {
+            UserDefaults.standard.set(shuffle, forKey: "shuffle")
+            queue.setShuffled(shuffle)
+            changed()
+        }
+    }
+
+    var volume: Float {
+        get { av.volume }
+        set {
+            av.volume = min(max(newValue, 0), 1)
+            UserDefaults.standard.set(av.volume, forKey: "volume")
+            onChange()
+        }
+    }
+
+    var elapsed: Double {
+        let seconds = av.currentTime().seconds
+        return track != nil && seconds.isFinite ? max(seconds, 0) : 0
+    }
+
+    /// Prefers the opened file's own duration over the estimate stored at import.
+    var duration: Double {
+        if let seconds = av.currentItem?.duration.seconds, seconds.isFinite, seconds > 0 { return seconds }
+        return track?.duration ?? 0
+    }
+
+    init(library: Library) {
+        self.library = library
+        av.volume = UserDefaults.standard.object(forKey: "volume") as? Float ?? 0.8
+        av.automaticallyWaitsToMinimizeStalling = false
+        av.allowsExternalPlayback = false
+        installMediaCommands()
+        watchOutputDevice()
+    }
+
+    // MARK: Transport
+
+    func play(_ ids: [Int64], at index: Int) {
+        guard ids.indices.contains(index) else { return }
+        queue.play(ids, at: index, shuffled: shuffle)
+        load()
+    }
+
+    func jump(to index: Int) {
+        queue.jump(to: index)
+        load()
+    }
+
+    func toggle() { isPlaying ? pause() : resume() }
+
+    func resume() {
+        guard queue.current != nil else { return }
+        if reachedEnd { queue.restart() }
+        if reachedEnd || av.currentItem == nil { return load() }
+        isPlaying = true
+        av.play()
+        changed()
+    }
+
+    func pause() {
+        isPlaying = false
+        av.pause()
+        changed()
+    }
+
+    func next() { if queue.advance() { load() } }
+
+    func previous() {
+        if elapsed <= PlayerDefaults.previousRestartsAfter, queue.goBack() { load() } else { seek(to: 0) }
+    }
+
+    func seek(to seconds: Double) {
+        guard av.currentItem != nil else { return }
+        reachedEnd = false
+        let target = min(max(seconds, 0), duration)
+        av.seek(to: CMTime(seconds: target, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero) { [weak self] _ in
+            DispatchQueue.main.async { self?.changed() }
+        }
+    }
+
+    // MARK: Queue edits
+
+    func playNext(_ ids: [Int64]) { queue.playNext(ids); queueEdited() }
+    func addToQueue(_ ids: [Int64]) { queue.append(ids); queueEdited() }
+    func removeFromQueue(_ rows: IndexSet) { queue.remove(rows); queueEdited() }
+    func clearUpcoming() { queue.clearUpcoming(); queueEdited() }
+
+    private func queueEdited() {
+        queue.setShuffled(shuffle)
+        changed()
+    }
+
+    // MARK: Loading
+
+    private func load() {
+        guard let id = queue.current else { return }
+        detach()
+        reachedEnd = false
+        isPlaying = true
+        track = library.track(id)
+        guard let track, FileManager.default.fileExists(atPath: track.path) else {
+            av.replaceCurrentItem(with: nil)
+            return fail("file not found")
+        }
+        errors[id] = nil
+        let item = AVPlayerItem(url: URL(fileURLWithPath: track.path))
+        // Each callback checks its item, so a late one from a skipped track is ignored.
+        statusObserver = item.observe(\.status) { [weak self] item, _ in
+            DispatchQueue.main.async {
+                guard let self, item === self.av.currentItem else { return }
+                if item.status == .failed { self.fail(item.error?.localizedDescription ?? "cannot be played") } else { self.changed() }
+            }
+        }
+        let center = NotificationCenter.default
+        endObservers = [
+            center.addObserver(forName: AVPlayerItem.didPlayToEndTimeNotification, object: item, queue: .main) { [weak self, weak item] _ in
+                MainActor.assumeIsolated { if let self, let item, item === self.av.currentItem { self.finished() } }
+            },
+            center.addObserver(forName: AVPlayerItem.failedToPlayToEndTimeNotification, object: item, queue: .main) { [weak self, weak item] _ in
+                MainActor.assumeIsolated { if let self, let item, item === self.av.currentItem { self.fail("stopped unexpectedly") } }
+            },
+        ]
+        av.replaceCurrentItem(with: item)
+        av.play()
+        changed()
+    }
+
+    private func detach() {
+        statusObserver = nil
+        endObservers.forEach(NotificationCenter.default.removeObserver)
+        endObservers = []
+    }
+
+    private func finished() {
+        if queue.advance() { load() } else { stop() }
+    }
+
+    private func stop() {
+        reachedEnd = true
+        pause()
+    }
+
+    private func fail(_ reason: String) {
+        guard let id = queue.current else { return }
+        errors[id] = reason
+        detach()
+        guard queue.hasNext else { return stop() }
+        changed()
+        // Next run-loop turn, so a long run of missing files cannot overflow the stack or freeze the window.
+        DispatchQueue.main.async { [self] in
+            if queue.current == id, isPlaying, queue.advance() { load() }
+        }
+    }
+
+    // MARK: System integration
+
+    private func changed() {
+        publishNowPlaying()
+        onChange()
+    }
+
+    private func publishNowPlaying() {
+        let center = MPNowPlayingInfoCenter.default()
+        guard let track else { return }
+        center.nowPlayingInfo = [
+            MPMediaItemPropertyTitle: track.title,
+            MPMediaItemPropertyArtist: track.artist,
+            MPMediaItemPropertyAlbumTitle: track.album,
+            MPMediaItemPropertyPlaybackDuration: duration,
+            MPNowPlayingInfoPropertyElapsedPlaybackTime: elapsed,
+            MPNowPlayingInfoPropertyPlaybackRate: isPlaying ? 1.0 : 0.0,
+        ]
+        center.playbackState = isPlaying ? .playing : .paused
+        MPRemoteCommandCenter.shared().nextTrackCommand.isEnabled = queue.hasNext
+    }
+
+    private func installMediaCommands() {
+        let center = MPRemoteCommandCenter.shared()
+        func on(_ command: MPRemoteCommand, _ action: @escaping @MainActor (Player, MPRemoteCommandEvent) -> Void) {
+            command.addTarget { [weak self] event in
+                DispatchQueue.main.async { if let self { action(self, event) } }
+                return .success
+            }
+        }
+        on(center.playCommand) { player, _ in player.resume() }
+        on(center.pauseCommand) { player, _ in player.pause() }
+        on(center.togglePlayPauseCommand) { player, _ in player.toggle() }
+        on(center.nextTrackCommand) { player, _ in player.next() }
+        on(center.previousTrackCommand) { player, _ in player.previous() }
+        on(center.changePlaybackPositionCommand) { player, event in
+            if let event = event as? MPChangePlaybackPositionCommandEvent { player.seek(to: event.positionTime) }
+        }
+    }
+
+    // MARK: Output device
+
+    private static func address(_ selector: AudioObjectPropertySelector) -> AudioObjectPropertyAddress {
+        AudioObjectPropertyAddress(mSelector: selector, mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain)
+    }
+
+    private static func read(_ object: AudioObjectID, _ selector: AudioObjectPropertySelector) -> UInt32? {
+        var address = address(selector), value: UInt32 = 0, size: UInt32 = 4
+        return AudioObjectGetPropertyData(object, &address, 0, nil, &size, &value) == noErr ? value : nil
+    }
+
+    private static func defaultOutput() -> AudioObjectID {
+        read(AudioObjectID(kAudioObjectSystemObject), kAudioHardwarePropertyDefaultOutputDevice) ?? 0
+    }
+
+    /// Pause when the device in use vanishes. Switching outputs on purpose leaves the old one alive and keeps playing.
+    private func watchOutputDevice() {
+        var address = Self.address(kAudioHardwarePropertyDefaultOutputDevice)
+        AudioObjectAddPropertyListenerBlock(AudioObjectID(kAudioObjectSystemObject), &address, .main) { [weak self] _, _ in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                let wasLost = Self.read(self.outputDevice, kAudioDevicePropertyDeviceIsAlive) != 1
+                self.outputDevice = Self.defaultOutput()
+                if wasLost && self.isPlaying { self.pause() }
+            }
+        }
+    }
+}

@@ -1,0 +1,220 @@
+import AppKit
+
+@MainActor
+final class AppController: NSObject, NSApplicationDelegate, NSMenuItemValidation {
+    let library: Library
+    let player: Player
+    var browse = BrowseState()
+    private(set) var window: MainWindow?
+    private var importTask: Task<Void, Never>?
+    private var importProgress: Importer.Progress?
+    private var message: String?
+    private(set) var failures: [String] = []
+    private var offline: [String] = []
+    private var lastReload = Date.distantPast
+
+    init(libraryPath: String) throws {
+        library = try Library(path: libraryPath)
+        player = Player(library: library)
+        super.init()
+        player.onChange = { [weak self] in self?.window?.refresh() }
+    }
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        NSApp.mainMenu = mainMenu()
+        checkSources()
+        showWindow()
+        NSApp.activate()
+    }
+
+    func applicationShouldTerminateAfterLastWindowClosed(_ app: NSApplication) -> Bool { false }
+
+    func applicationShouldHandleReopen(_ app: NSApplication, hasVisibleWindows: Bool) -> Bool {
+        if !hasVisibleWindows { showWindow() }
+        return false
+    }
+
+    /// Waits for the import to finish the batch it is writing before quitting.
+    func applicationShouldTerminate(_ app: NSApplication) -> NSApplication.TerminateReply {
+        player.pause()
+        guard let importTask else { return .terminateNow }
+        importTask.cancel()
+        Task { await importTask.value; app.reply(toApplicationShouldTerminate: true) }
+        return .terminateLater
+    }
+
+    @objc func showWindow() {
+        if window == nil { window = MainWindow(app: self) }
+        window?.showWindow(nil)
+        window?.window?.deminiaturize(nil)
+    }
+
+    func windowClosed() { DispatchQueue.main.async { self.window = nil } }
+
+    // MARK: Library
+
+    var libraryIsEmpty: Bool { browse.query.isEmpty && visibleTracks().isEmpty }
+
+    func visibleTracks() -> [Int64] {
+        do { return try library.ids(matching: browse.query, sort: browse.sort) } catch {
+            message = error.localizedDescription
+            return []
+        }
+    }
+
+    func isOffline(_ path: String) -> Bool { offline.contains { path.hasPrefix($0 + "/") } }
+
+    /// Off the main thread because a sleeping or missing network drive can block.
+    private func checkSources() {
+        let sources = (try? library.sources()) ?? []
+        Task.detached {
+            let missing = sources.filter { !FileManager.default.fileExists(atPath: $0) }
+            await MainActor.run {
+                self.offline = missing
+                self.window?.refresh()
+            }
+        }
+    }
+
+    @objc func addFolder() { choose(folders: true) { self.add($0) } }
+    @objc func addFiles() { choose(folders: false) { self.add($0) } }
+
+    private func choose(folders: Bool, message: String? = nil, then action: @escaping ([String]) -> Void) {
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = folders
+        panel.canChooseFiles = !folders
+        panel.allowsMultipleSelection = message == nil
+        if !folders { panel.allowedContentTypes = [.audio] }
+        if let message { panel.message = message }
+        if panel.runModal() == .OK { action(panel.urls.map { Importer.canonical($0.path) }) }
+    }
+
+    func add(_ paths: [String]) {
+        do {
+            for path in paths {
+                var isFolder: ObjCBool = false
+                if FileManager.default.fileExists(atPath: path, isDirectory: &isFolder), isFolder.boolValue { try library.addSource(path) }
+            }
+            startImport(paths)
+        } catch { report(error) }
+    }
+
+    @objc func rescan() {
+        do { startImport(try library.sources().filter { FileManager.default.fileExists(atPath: $0) } + library.looseFiles()) } catch { report(error) }
+    }
+
+    @objc func locate() {
+        guard let old = offline.first else { return }
+        choose(folders: true, message: "Where is “\((old as NSString).lastPathComponent)” now?") { paths in
+            do {
+                try self.library.relink(old, to: paths[0])
+                self.startImport(paths)
+            } catch { self.report(error) }
+        }
+    }
+
+    private func startImport(_ paths: [String]) {
+        guard importTask == nil else { return }
+        importProgress = .init()
+        message = nil
+        failures = []
+        let databasePath = library.path
+        importTask = Task.detached(priority: .utility) {
+            let result: Result<Importer.Progress, Error>
+            do {
+                var importer = try Importer(databasePath: databasePath) { progress in
+                    DispatchQueue.main.async { self.importAdvanced(progress) }
+                }
+                result = .success(try await importer.run(paths))
+            } catch { result = .failure(error) }
+            let cancelled = Task.isCancelled
+            await MainActor.run { self.importFinished(result, cancelled: cancelled) }
+        }
+        window?.refresh()
+    }
+
+    private func importAdvanced(_ progress: Importer.Progress) {
+        guard importTask != nil else { return }
+        importProgress = progress
+        // Re-reading a large library after every batch would slow browsing, so once a second is enough.
+        guard Date().timeIntervalSince(lastReload) > 1 else { return }
+        lastReload = Date()
+        library.invalidate()
+        window?.libraryChanged()
+    }
+
+    private func importFinished(_ result: Result<Importer.Progress, Error>, cancelled: Bool) {
+        importTask = nil
+        importProgress = nil
+        switch result {
+        case .success(let p):
+            failures = p.failures
+            message = "\(cancelled ? "cancelled" : "done") / \(p.imported) added or updated / \(p.unchanged) unchanged / \(p.failed) failed\(p.failed > 0 ? " (hover to see)" : "")"
+        case .failure(let error): message = "import stopped: \(error.localizedDescription)"
+        }
+        library.invalidate()
+        window?.libraryChanged()
+        checkSources()
+    }
+
+    private func report(_ error: Error) {
+        message = error.localizedDescription
+        window?.refresh()
+    }
+
+    // MARK: Status line
+
+    func statusText(shown: Int) -> String {
+        if let p = importProgress { return "scanning / \(p.imported) added / \(p.unchanged) unchanged / \(p.failed) failed / click to cancel" }
+        if let folder = offline.first { return "! folder offline: \(folder) / click to locate" }
+        let count = "\(shown) track\(shown == 1 ? "" : "s")"
+        return message.map { "\(count) / \($0)" } ?? count
+    }
+
+    @objc func statusClicked() {
+        if let importTask { importTask.cancel() } else if !offline.isEmpty { locate() }
+    }
+
+    @objc func volumeUp() { player.volume += PlayerDefaults.volumeStep }
+    @objc func volumeDown() { player.volume -= PlayerDefaults.volumeStep }
+
+    func validateMenuItem(_ item: NSMenuItem) -> Bool {
+        switch item.action {
+        case #selector(addFolder), #selector(addFiles), #selector(rescan): return importTask == nil
+        case #selector(locate): return importTask == nil && !offline.isEmpty
+        case #selector(volumeUp), #selector(volumeDown): return !(window?.window?.firstResponder is NSTextView)
+        default: return true
+        }
+    }
+
+    // MARK: Menu bar
+
+    private func mainMenu() -> NSMenu {
+        let bar = NSMenu()
+        func menu(_ title: String, _ items: [(String, Selector, String)?]) {
+            let menu = NSMenu(title: title)
+            for item in items {
+                if let item { menu.addItem(withTitle: item.0, action: item.1, keyEquivalent: item.2) } else { menu.addItem(.separator()) }
+            }
+            bar.addItem(withTitle: title, action: nil, keyEquivalent: "").submenu = menu
+        }
+        let left = "\u{F702}", right = "\u{F703}", up = "\u{F700}", down = "\u{F701}"
+        menu("Pips", [("About Pips", #selector(NSApplication.orderFrontStandardAboutPanel(_:)), ""), nil,
+                              ("Hide Pips", #selector(NSApplication.hide(_:)), "h"), nil,
+                              ("Quit Pips", #selector(NSApplication.terminate(_:)), "q")])
+        menu("File", [("Add Folder…", #selector(addFolder), "o"), ("Add Files…", #selector(addFiles), "O"), nil,
+                      ("Rescan", #selector(rescan), "r"), ("Locate Offline Folder…", #selector(locate), ""), nil,
+                      ("Close Window", #selector(NSWindow.performClose(_:)), "w")])
+        menu("Edit", [("Undo", Selector(("undo:")), "z"), ("Redo", Selector(("redo:")), "Z"), nil, ("Cut", #selector(NSText.cut(_:)), "x"),
+                      ("Copy", #selector(NSText.copy(_:)), "c"), ("Paste", #selector(NSText.paste(_:)), "v"),
+                      ("Select All", #selector(NSText.selectAll(_:)), "a"), nil, ("Find", #selector(MainWindow.focusSearch), "f")])
+        menu("Playback", [("Play or Pause", #selector(MainWindow.togglePlay), "p"), ("Next", #selector(MainWindow.nextTrack), right),
+                          ("Previous", #selector(MainWindow.previousTrack), left), ("Shuffle", #selector(MainWindow.toggleShuffle), "s"), nil,
+                          ("Volume Up", #selector(volumeUp), up), ("Volume Down", #selector(volumeDown), down), nil,
+                          ("Play Next", #selector(MainWindow.playNext), "\r"), ("Add to Queue", #selector(MainWindow.addToQueue), "e"),
+                          ("Remove from Queue", #selector(MainWindow.removeFromQueue), ""), ("Clear Upcoming", #selector(MainWindow.clearUpcoming), "")])
+        menu("Window", [("Library", #selector(MainWindow.showLibrary), "1"), ("Up Next", #selector(MainWindow.showQueue), "2"), nil,
+                        ("Minimize", #selector(NSWindow.performMiniaturize(_:)), "m"), ("Show Player", #selector(showWindow), "0")])
+        return bar
+    }
+}

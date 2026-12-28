@@ -1,0 +1,511 @@
+import AppKit
+
+/// What the listener was looking at. Outlives the window so closing it loses nothing.
+struct BrowseState {
+    var showsQueue = false
+    var query = ""
+    var sort = Sort(rawValue: UserDefaults.standard.string(forKey: "sort") ?? "") ?? .artist
+    var selectedTracks: Set<Int64> = []
+    var selectedQueueRows = IndexSet()
+    var libraryScroll: CGFloat = 0
+    var queueScroll: CGFloat = 0
+}
+
+final class TrackCell: NSView {
+    var track: Track?
+    var note: String?
+    var isCurrent = false
+    var isPlayed = false
+    override var isFlipped: Bool { true }
+
+    static func columns(_ width: CGFloat) -> (title: NSRect, artist: NSRect, album: NSRect, time: NSRect) {
+        let left = PlayerDefaults.margin + 16, timeWidth: CGFloat = 60, gap: CGFloat = 16
+        let space = width - left - timeWidth - PlayerDefaults.margin - gap
+        let title = space * 0.44, artist = space * 0.26
+        return (NSRect(x: left, y: 0, width: title - gap, height: 0), NSRect(x: left + title, y: 0, width: artist - gap, height: 0),
+                NSRect(x: left + title + artist, y: 0, width: space - title - artist - gap, height: 0),
+                NSRect(x: width - PlayerDefaults.margin - timeWidth, y: 0, width: timeWidth, height: 0))
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        guard let track else { return }
+        let columns = Self.columns(bounds.width)
+        let faded = !track.available || note != nil || isPlayed
+        if isCurrent {
+            PlayerDefaults.accent.setFill()
+            NSBezierPath(ovalIn: NSRect(x: PlayerDefaults.margin, y: bounds.midY - 3, width: 6, height: 6)).fill()
+        }
+        draw(track.title, columns.title, isCurrent ? PlayerDefaults.bright : faded ? PlayerDefaults.dim : PlayerDefaults.text)
+        if let note = note ?? (track.available ? nil : "file missing") {
+            draw("! " + note, columns.artist.union(columns.album), PlayerDefaults.text)
+        } else {
+            draw(track.artist, columns.artist, PlayerDefaults.dim)
+            draw(track.album, columns.album, PlayerDefaults.dim)
+        }
+        draw(timeText(track.duration), columns.time, PlayerDefaults.dim, .right)
+    }
+
+    private func draw(_ text: String, _ column: NSRect, _ color: NSColor, _ alignment: NSTextAlignment = .left) {
+        let style = NSMutableParagraphStyle()
+        style.lineBreakMode = .byTruncatingTail
+        style.alignment = alignment
+        (text as NSString).draw(in: NSRect(x: column.minX, y: (bounds.height - 16) / 2, width: column.width, height: 17),
+                                withAttributes: [.font: PlayerDefaults.font, .foregroundColor: color, .paragraphStyle: style])
+    }
+
+    override func isAccessibilityElement() -> Bool { true }
+    override func accessibilityRole() -> NSAccessibility.Role? { .staticText }
+    override func accessibilityValue() -> Any? {
+        guard let track else { return nil }
+        let state = isCurrent ? "Current track. " : ""
+        return state + [track.title, note ?? (track.available ? track.artist : "file missing"), track.album, timeText(track.duration)].joined(separator: ", ")
+    }
+}
+
+final class TrackRow: NSTableRowView {
+    override func drawBackground(in dirtyRect: NSRect) {}
+    override func drawSelection(in dirtyRect: NSRect) {
+        NSColor(white: isEmphasized ? 0.17 : 0.10, alpha: 1).setFill()
+        bounds.fill()
+        guard isEmphasized else { return }
+        PlayerDefaults.bright.setFill()
+        NSRect(x: 0, y: 0, width: 2, height: bounds.height).fill()
+    }
+}
+
+final class TrackTable: NSTableView {
+    var onKey: (NSEvent) -> Bool = { _ in false }
+    override func keyDown(with event: NSEvent) { if !onKey(event) { super.keyDown(with: event) } }
+}
+
+/// macOS switches to a wide scroll bar when a mouse is attached, which would shift the columns. Keep the slim one.
+final class OverlayScrollView: NSScrollView {
+    override var scrollerStyle: NSScroller.Style {
+        get { .overlay }
+        set { super.scrollerStyle = .overlay }
+    }
+}
+
+/// Title, artist and time of the current track.
+final class NowPlayingView: NSView {
+    var track: Track?
+    var time = ""
+    override var isFlipped: Bool { true }
+
+    override func draw(_ dirtyRect: NSRect) {
+        let timeWidth: CGFloat = 170
+        guard let track else {
+            DotPattern.drawText("Nothing playing", in: NSRect(x: 0, y: 2, width: bounds.width, height: 22), pitch: 2.6, color: PlayerDefaults.faint)
+            return
+        }
+        DotPattern.drawText(track.title, in: NSRect(x: 0, y: 2, width: bounds.width - timeWidth, height: 22), pitch: 2.6, color: PlayerDefaults.bright)
+        DotPattern.drawText(time, in: NSRect(x: 0, y: 4, width: bounds.width, height: 16), pitch: 2, color: PlayerDefaults.text, alignRight: true)
+        let style = NSMutableParagraphStyle()
+        style.lineBreakMode = .byTruncatingTail
+        let detail = track.album.isEmpty ? track.artist : "\(track.artist) / \(track.album)"
+        (detail as NSString).draw(in: NSRect(x: 0, y: 28, width: bounds.width - timeWidth, height: 17),
+                                  withAttributes: [.font: PlayerDefaults.font, .foregroundColor: PlayerDefaults.dim, .paragraphStyle: style])
+    }
+
+    override func isAccessibilityElement() -> Bool { true }
+    override func accessibilityRole() -> NSAccessibility.Role? { .staticText }
+    override func accessibilityValue() -> Any? { track.map { "\($0.title), \($0.artist), \(time)" } ?? "Nothing playing" }
+}
+
+final class RootView: NSView {
+    var onLayout: (NSRect) -> Void = { _ in }
+    override var isFlipped: Bool { true }
+    override func layout() { super.layout(); onLayout(bounds) }
+    override func draw(_ dirtyRect: NSRect) { PlayerDefaults.background.setFill(); dirtyRect.fill() }
+}
+
+final class MainWindow: NSWindowController, NSWindowDelegate, NSTableViewDataSource, NSTableViewDelegate, NSTextFieldDelegate, NSMenuItemValidation {
+    private unowned let app: AppController
+    private var player: Player { app.player }
+    private let table = TrackTable()
+    private let scroll = OverlayScrollView()
+    private let search = NSTextField()
+    private let nowPlaying = NowPlayingView()
+    private var libraryTab, queueTab, playButton, previousButton, nextButton, shuffleButton, addButton, addFolder, addFiles: DotButton!
+    private var sortButtons: [Sort: NSButton] = [:]
+    private var status: NSButton!
+    private var progress, volume: NSSlider!
+    private var timer: Timer?
+    private var ids: [Int64] = []
+    private var restoring = false
+
+    init(app: AppController) {
+        self.app = app
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 960, height: 620),
+                              styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView], backing: .buffered, defer: true)
+        super.init(window: window)
+        window.title = "Pips"
+        window.titlebarAppearsTransparent = true
+        window.titleVisibility = .hidden
+        window.appearance = NSAppearance(named: .darkAqua)
+        window.backgroundColor = PlayerDefaults.background
+        window.minSize = NSSize(width: 720, height: 360)
+        window.isReleasedWhenClosed = false
+        window.delegate = self
+        build(in: window)
+        window.center()
+        window.setFrameAutosaveName("main")
+        search.stringValue = app.browse.query
+        reload()
+        window.makeFirstResponder(table)
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    private func textButton(_ text: String, _ action: Selector) -> NSButton {
+        let button = NSButton(title: text, target: self, action: action)
+        button.isBordered = false
+        button.font = PlayerDefaults.smallFont
+        button.contentTintColor = PlayerDefaults.dim
+        button.alignment = .left
+        return button
+    }
+
+    private func build(in window: NSWindow) {
+        let root = RootView()
+        libraryTab = DotButton(label: "Library", target: self, action: #selector(showLibrary))
+        queueTab = DotButton(label: "Up Next", target: self, action: #selector(showQueue))
+        previousButton = DotButton(icon: .previous, label: "Previous", target: self, action: #selector(previousTrack))
+        playButton = DotButton(icon: .play, label: "Play", target: self, action: #selector(togglePlay))
+        nextButton = DotButton(icon: .next, label: "Next", target: self, action: #selector(nextTrack))
+        shuffleButton = DotButton(icon: .shuffle, label: "Shuffle", target: self, action: #selector(toggleShuffle))
+        shuffleButton.toolTip = "Shuffle (\(PlayerDefaults.shuffleKey.uppercased()))"
+        addButton = DotButton(label: "+", target: app, action: #selector(AppController.addFolder))
+        addButton.setAccessibilityLabel("Add folder")
+        addButton.toolTip = "Add folder (⌘O)"
+        addFolder = DotButton(label: "+ Add folder", target: app, action: #selector(AppController.addFolder))
+        addFiles = DotButton(label: "+ Add files", target: app, action: #selector(AppController.addFiles))
+        for sort in Sort.allCases {
+            let button = textButton(sort.rawValue.uppercased(), #selector(changeSort))
+            button.identifier = NSUserInterfaceItemIdentifier(sort.rawValue)
+            sortButtons[sort] = button
+        }
+        status = textButton("", #selector(AppController.statusClicked))
+        status.target = app
+        progress = dotSlider(label: "Position", target: self, action: #selector(seek))
+        progress.isContinuous = false
+        volume = dotSlider(label: "Volume", target: self, action: #selector(changeVolume))
+        volume.maxValue = 1
+        volume.toolTip = "Volume"
+
+        search.font = PlayerDefaults.font
+        search.textColor = PlayerDefaults.bright
+        search.placeholderAttributedString = NSAttributedString(string: "> search", attributes: [.font: PlayerDefaults.font, .foregroundColor: PlayerDefaults.dim])
+        search.isBordered = false
+        search.drawsBackground = false
+        search.focusRingType = .none
+        search.cell?.isScrollable = true
+        search.cell?.usesSingleLineMode = true
+        search.delegate = self
+        search.setAccessibilityLabel("Search title, artist and album")
+
+        let column = NSTableColumn(identifier: .init("track"))
+        table.addTableColumn(column)
+        table.columnAutoresizingStyle = .uniformColumnAutoresizingStyle
+        table.headerView = nil
+        table.style = .plain
+        table.backgroundColor = PlayerDefaults.background
+        table.rowHeight = PlayerDefaults.rowHeight
+        table.intercellSpacing = .zero
+        table.allowsMultipleSelection = true
+        table.focusRingType = .none
+        table.dataSource = self
+        table.delegate = self
+        table.target = self
+        table.doubleAction = #selector(playClicked)
+        table.onKey = { [weak self] in self?.handleKey($0) ?? false }
+        table.setAccessibilityLabel("Tracks")
+        table.menu = contextMenu()
+        scroll.documentView = table
+        scroll.hasVerticalScroller = true
+        scroll.scrollerStyle = .overlay
+        scroll.drawsBackground = false
+        scroll.automaticallyAdjustsContentInsets = false
+
+        let buttons: [DotButton] = [libraryTab, queueTab, previousButton, playButton, nextButton, shuffleButton, addButton]
+        let others: [NSView] = [search, scroll, status, nowPlaying, progress, volume, addFolder, addFiles]
+        buttons.forEach(root.addSubview)
+        sortButtons.values.forEach(root.addSubview)
+        others.forEach(root.addSubview)
+        root.onLayout = { [weak self] in self?.layout($0) }
+        window.contentView = root
+    }
+
+    private func layout(_ bounds: NSRect) {
+        let m = PlayerDefaults.margin, w = bounds.width, h = bounds.height
+        let bar = h - 128
+        scroll.frame = NSRect(x: 0, y: 98, width: w, height: bar - 98 - 24)
+        table.tableColumns[0].width = scroll.contentSize.width
+        let columns = TrackCell.columns(w)
+        libraryTab.frame = NSRect(x: m, y: 34, width: DotButton.width("Library"), height: 34)
+        queueTab.frame = NSRect(x: libraryTab.frame.maxX + 24, y: 34, width: DotButton.width("Up Next"), height: 34)
+        addButton.frame = NSRect(x: w - m - 10, y: 34, width: 14, height: 34)
+        search.frame = NSRect(x: columns.album.minX - 2, y: 42, width: addButton.frame.minX - columns.album.minX - 14, height: 18)
+        for (sort, column) in [(Sort.title, columns.title), (.artist, columns.artist), (.album, columns.album)] {
+            sortButtons[sort]?.frame = NSRect(x: column.minX, y: 78, width: 90, height: 16)
+        }
+        status.frame = NSRect(x: m, y: bar - 20, width: w - 2 * m, height: 16)
+        previousButton.frame = NSRect(x: m - 8, y: bar + 22, width: 34, height: 40)
+        playButton.frame = NSRect(x: m + 30, y: bar + 22, width: 34, height: 40)
+        nextButton.frame = NSRect(x: m + 68, y: bar + 22, width: 34, height: 40)
+        shuffleButton.frame = NSRect(x: m + 112, y: bar + 22, width: 40, height: 40)
+        nowPlaying.frame = NSRect(x: m + 180, y: bar + 22, width: w - 2 * m - 180, height: 48)
+        progress.frame = NSRect(x: m, y: bar + 86, width: w - 2 * m - 120, height: 20)
+        volume.frame = NSRect(x: w - m - 90, y: bar + 86, width: 90, height: 20)
+        let total = DotButton.width("+ Add folder") + 40 + DotButton.width("+ Add files")
+        addFolder.frame = NSRect(x: (w - total) / 2, y: scroll.frame.midY - 17, width: DotButton.width("+ Add folder"), height: 34)
+        addFiles.frame = NSRect(x: addFolder.frame.maxX + 40, y: addFolder.frame.minY, width: DotButton.width("+ Add files"), height: 34)
+    }
+
+    // MARK: Content
+
+    /// Rebuilds the list while keeping the listener's selection and scroll position.
+    func reload() {
+        restoring = true
+        defer { restoring = false }
+        ids = app.browse.showsQueue ? player.queue.items : app.visibleTracks()
+        table.reloadData()
+        let rows = app.browse.showsQueue ? app.browse.selectedQueueRows.filteredIndexSet { $0 < ids.count }
+            : app.browse.selectedTracks.isEmpty ? IndexSet() : IndexSet(ids.indices.filter { app.browse.selectedTracks.contains(ids[$0]) })
+        table.selectRowIndexes(rows, byExtendingSelection: false)
+        window?.contentView?.layoutSubtreeIfNeeded()
+        table.scroll(NSPoint(x: 0, y: app.browse.showsQueue ? app.browse.queueScroll : app.browse.libraryScroll))
+        refresh()
+    }
+
+    /// Updates playback state. Cheap enough to call on every change.
+    func refresh() {
+        if app.browse.showsQueue && ids != player.queue.items { return reload() }
+        let isEmpty = app.libraryIsEmpty && !app.browse.showsQueue
+        addFolder.isHidden = !isEmpty
+        addFiles.isHidden = !isEmpty
+        libraryTab.isLit = !app.browse.showsQueue
+        libraryTab.showsMarker = !app.browse.showsQueue
+        queueTab.isLit = app.browse.showsQueue
+        queueTab.showsMarker = app.browse.showsQueue
+        for (sort, button) in sortButtons {
+            button.isEnabled = !app.browse.showsQueue
+            button.title = sort.rawValue.uppercased() + (sort == app.browse.sort && !app.browse.showsQueue ? " v" : "")
+        }
+        playButton.icon = player.isPlaying ? .pause : .play
+        playButton.setAccessibilityLabel(player.isPlaying ? "Pause" : "Play")
+        playButton.isEnabled = player.queue.current != nil || !ids.isEmpty
+        previousButton.isEnabled = player.track != nil
+        nextButton.isEnabled = player.queue.hasNext
+        shuffleButton.isLit = player.shuffle
+        shuffleButton.showsMarker = player.shuffle
+        shuffleButton.setAccessibilityValue(player.shuffle ? "on" : "off")
+        volume.floatValue = player.volume
+        volume.setAccessibilityValueDescription("\(Int(player.volume * 100)) percent")
+        status.title = app.statusText(shown: ids.count)
+        status.toolTip = app.failures.isEmpty ? nil : "Could not read:\n" + app.failures.prefix(30).joined(separator: "\n")
+        table.enumerateAvailableRowViews { view, row in
+            if let cell = view.view(atColumn: 0) as? TrackCell { self.configure(cell, row: row) }
+        }
+        updateTime()
+        updateTimer()
+    }
+
+    private func updateTime() {
+        let elapsed = player.elapsed, duration = player.duration
+        nowPlaying.track = player.track
+        nowPlaying.time = "\(timeText(elapsed)) / \(timeText(duration))"
+        nowPlaying.needsDisplay = true
+        progress.isEnabled = player.track != nil
+        // Leave the slider alone while it is being dragged.
+        if NSEvent.pressedMouseButtons == 0 {
+            progress.maxValue = max(duration, 1)
+            progress.doubleValue = elapsed
+        }
+        progress.setAccessibilityValueDescription(nowPlaying.time)
+    }
+
+    /// The clock only runs while someone can see it.
+    private func updateTimer() {
+        let needed = player.isPlaying && window?.occlusionState.contains(.visible) == true
+        if needed && timer == nil {
+            timer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in MainActor.assumeIsolated { self?.updateTime() } }
+            timer?.tolerance = 0.1
+        } else if !needed {
+            timer?.invalidate()
+            timer = nil
+        }
+    }
+
+    func numberOfRows(in tableView: NSTableView) -> Int { ids.count }
+
+    func tableView(_ tableView: NSTableView, rowViewForRow row: Int) -> NSTableRowView? { TrackRow() }
+
+    func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
+        let id = NSUserInterfaceItemIdentifier("cell")
+        let cell = tableView.makeView(withIdentifier: id, owner: nil) as? TrackCell ?? TrackCell()
+        cell.identifier = id
+        configure(cell, row: row)
+        return cell
+    }
+
+    private func configure(_ cell: TrackCell, row: Int) {
+        guard ids.indices.contains(row) else { return }
+        let id = ids[row], inQueue = app.browse.showsQueue
+        cell.track = app.library.track(id)
+        cell.isCurrent = inQueue ? row == player.queue.cursor : id == player.track?.id
+        cell.isPlayed = inQueue && row < player.queue.cursor
+        cell.note = player.errors[id] ?? cell.track.flatMap { app.isOffline($0.path) ? "folder offline" : nil }
+        cell.needsDisplay = true
+    }
+
+    func tableViewSelectionDidChange(_ notification: Notification) {
+        guard !restoring else { return }
+        if app.browse.showsQueue { app.browse.selectedQueueRows = table.selectedRowIndexes } else { app.browse.selectedTracks = Set(selectedIDs) }
+    }
+
+    private func saveScroll() {
+        let y = scroll.contentView.bounds.minY
+        if app.browse.showsQueue { app.browse.queueScroll = y } else { app.browse.libraryScroll = y }
+    }
+
+    /// Saves the scroll position first, so an import running in the background never moves the list.
+    func libraryChanged() {
+        saveScroll()
+        reload()
+    }
+
+    // MARK: Actions
+
+    private var selectedIDs: [Int64] { table.selectedRowIndexes.filter { $0 < ids.count }.map { ids[$0] } }
+
+    private func show(queue: Bool) {
+        guard app.browse.showsQueue != queue else { return }
+        saveScroll()
+        app.browse.showsQueue = queue
+        reload()
+    }
+
+    @objc func showLibrary() { show(queue: false) }
+    @objc func showQueue() { show(queue: true) }
+    @objc func nextTrack() { player.next() }
+    @objc func previousTrack() { player.previous() }
+    @objc func toggleShuffle() { player.shuffle.toggle() }
+    @objc private func seek() { player.seek(to: progress.doubleValue) }
+    @objc private func changeVolume() { player.volume = volume.floatValue }
+    @objc private func playClicked() { if table.clickedRow >= 0 { play(row: table.clickedRow) } }
+
+    private func play(row: Int) {
+        if app.browse.showsQueue { player.jump(to: row) } else { player.play(ids, at: row) }
+    }
+
+    /// With nothing queued, Play starts what is on screen: the selection, or a random track when shuffling.
+    @objc func togglePlay() {
+        if player.queue.current != nil { return player.toggle() }
+        guard !ids.isEmpty else { return }
+        play(row: table.selectedRowIndexes.first ?? (player.shuffle ? Int.random(in: ids.indices) : 0))
+    }
+
+    @objc private func changeSort(_ sender: NSButton) {
+        guard let sort = Sort(rawValue: sender.identifier?.rawValue ?? "") else { return }
+        app.browse.sort = sort
+        app.browse.libraryScroll = 0
+        UserDefaults.standard.set(sort.rawValue, forKey: "sort")
+        reload()
+    }
+
+    @objc func focusSearch() {
+        show(queue: false)
+        window?.makeFirstResponder(search)
+    }
+
+    func controlTextDidChange(_ notification: Notification) {
+        app.browse.showsQueue = false
+        app.browse.query = search.stringValue
+        app.browse.libraryScroll = 0
+        reload()
+    }
+
+    func control(_ control: NSControl, textView: NSTextView, doCommandBy selector: Selector) -> Bool {
+        switch selector {
+        case #selector(cancelOperation):
+            search.stringValue = ""
+            app.browse.query = ""
+            reload()
+        case #selector(insertNewline), #selector(moveDown):
+            if !ids.isEmpty && table.selectedRow < 0 { table.selectRowIndexes([0], byExtendingSelection: false) }
+        default: return false
+        }
+        window?.makeFirstResponder(table)
+        return true
+    }
+
+    override func keyDown(with event: NSEvent) { if !handleKey(event) { super.keyDown(with: event) } }
+
+    private func handleKey(_ event: NSEvent) -> Bool {
+        guard event.modifierFlags.intersection([.command, .control, .option]).isEmpty else { return false }
+        switch event.charactersIgnoringModifiers {
+        case " ": togglePlay()
+        case "\r", "\u{3}": if table.selectedRow >= 0 { play(row: table.selectedRow) }
+        case "\u{7F}": removeFromQueue()
+        case PlayerDefaults.shuffleKey: toggleShuffle()
+        case PlayerDefaults.searchKey: focusSearch()
+        default: return false
+        }
+        return true
+    }
+
+    // MARK: Queue menu
+
+    private func contextMenu() -> NSMenu {
+        let menu = NSMenu()
+        for (title, action) in [("Play Next", #selector(playNext)), ("Add to Queue", #selector(addToQueue)),
+                                ("Remove from Queue", #selector(removeFromQueue)), ("Clear Upcoming", #selector(clearUpcoming))] {
+            menu.addItem(withTitle: title, action: action, keyEquivalent: "").target = self
+        }
+        return menu
+    }
+
+    /// Right-clicking outside the selection acts on the clicked row.
+    private var targetRows: IndexSet {
+        let clicked = table.clickedRow
+        return clicked >= 0 && !table.selectedRowIndexes.contains(clicked) ? [clicked] : table.selectedRowIndexes
+    }
+
+    @objc func playNext() { player.playNext(targetRows.map { ids[$0] }) }
+    @objc func addToQueue() { player.addToQueue(targetRows.map { ids[$0] }) }
+    @objc func removeFromQueue() {
+        guard app.browse.showsQueue else { return }
+        let rows = targetRows
+        app.browse.selectedQueueRows = []
+        saveScroll()
+        player.removeFromQueue(rows)
+    }
+    @objc func clearUpcoming() { player.clearUpcoming() }
+
+    func validateMenuItem(_ item: NSMenuItem) -> Bool {
+        // Command-arrows move the insertion point while typing.
+        let typing = window?.firstResponder is NSTextView
+        switch item.action {
+        case #selector(nextTrack): return !typing && player.queue.hasNext
+        case #selector(previousTrack): return !typing && player.track != nil
+        case #selector(playNext), #selector(addToQueue): return !targetRows.isEmpty
+        case #selector(removeFromQueue): return app.browse.showsQueue && targetRows.contains { $0 != player.queue.cursor }
+        case #selector(clearUpcoming): return player.queue.hasNext
+        case #selector(toggleShuffle): item.state = player.shuffle ? .on : .off
+        default: break
+        }
+        return true
+    }
+
+    // MARK: Window
+
+    func windowDidChangeOcclusionState(_ notification: Notification) { refresh() }
+
+    func windowWillClose(_ notification: Notification) {
+        saveScroll()
+        timer?.invalidate()
+        timer = nil
+        app.windowClosed()
+    }
+}

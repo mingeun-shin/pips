@@ -1,0 +1,85 @@
+/// Ordered track IDs plus a cursor. Holds no track records, so 100,000 entries cost about 1.2 MB.
+struct Queue {
+    private(set) var items: [Int64] = []
+    private(set) var cursor = 0
+    /// Position each item had before shuffling. nil while in normal order.
+    private var order: [Int32]?
+
+    var current: Int64? { items.indices.contains(cursor) ? items[cursor] : nil }
+    var hasNext: Bool { cursor + 1 < items.count }
+    var isShuffled: Bool { order != nil }
+
+    mutating func play(_ ids: [Int64], at index: Int, shuffled: Bool) {
+        items = ids
+        cursor = index
+        order = nil
+        if shuffled { setShuffled(true) }
+    }
+
+    /// The current item never changes, so toggling does not interrupt playback.
+    mutating func setShuffled(_ on: Bool) {
+        guard on != isShuffled else { return }
+        if on {
+            guard !items.isEmpty else { return }
+            // Current first, everything else after it, so every track still gets played.
+            var positions = Array(items.indices)
+            positions.swapAt(0, cursor)
+            positions[1...].shuffle()
+            items = positions.map { items[$0] }
+            order = positions.map(Int32.init)
+            cursor = 0
+        } else if let order {
+            let positions = items.indices.sorted { (order[$0], $0) < (order[$1], $1) }
+            items = positions.map { items[$0] }
+            cursor = positions.firstIndex(of: cursor) ?? 0
+            self.order = nil
+        }
+    }
+
+    mutating func advance() -> Bool {
+        guard hasNext else { return false }
+        cursor += 1
+        return true
+    }
+
+    mutating func goBack() -> Bool {
+        guard cursor > 0 else { return false }
+        cursor -= 1
+        return true
+    }
+
+    mutating func restart() { cursor = 0 }
+
+    mutating func jump(to index: Int) {
+        if items.indices.contains(index) { cursor = index }
+    }
+
+    mutating func playNext(_ ids: [Int64]) {
+        guard !items.isEmpty else { return append(ids) }
+        // Sharing the current item's position keeps these right after it when shuffle turns off.
+        if let key = order?[cursor] {
+            order?.insert(contentsOf: ids.map { _ in key }, at: cursor + 1)
+        }
+        items.insert(contentsOf: ids, at: cursor + 1)
+    }
+
+    mutating func append(_ ids: [Int64]) {
+        order?.append(contentsOf: ids.map { _ in Int32.max })
+        items.append(contentsOf: ids)
+    }
+
+    /// The current item stays: removing it would leave the playing track outside the queue.
+    mutating func remove(_ indices: some Sequence<Int>) {
+        for i in Set(indices).sorted(by: >) where i != cursor && items.indices.contains(i) {
+            items.remove(at: i)
+            order?.remove(at: i)
+            if i < cursor { cursor -= 1 }
+        }
+    }
+
+    mutating func clearUpcoming() {
+        guard hasNext else { return }
+        items.removeSubrange((cursor + 1)...)
+        order?.removeSubrange((cursor + 1)...)
+    }
+}
