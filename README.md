@@ -95,6 +95,7 @@ Pips stores its library in `~/Library/Application Support/Pips`. Set `PIPS_DATA`
 ## Measurements
 
 I took these on 28 December 2026 on an M1 Pro with 16 GB of memory, running macOS 27.0.1. Pips was a release build.
+I measured the idle memory of Pips again on 29 December 2026, for version 0.2.
 Memory is the physical footprint that the macOS `footprint` command reports, added up across all of an app's processes.
 The app size is for a build made on that Mac. The download is larger because it also contains the Intel version.
 
@@ -104,7 +105,7 @@ Each app was open with nothing playing. Each number is the median of three launc
 
 | | Pips | Apple Music 1.7 | Spotify 1.3.14 |
 | --- | ---: | ---: | ---: |
-| Memory | 22 MB | 102 MB | 863 MB |
+| Memory | 23 MB | 102 MB | 863 MB |
 | App size | 776 KB | 65 MB | 438 MB |
 
 Spotify also streams music, which Pips does not do. I did not measure the other apps during playback.
