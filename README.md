@@ -1,17 +1,17 @@
 # Pips
 
-A small, offline macOS player for music files you already have. White dots on black, no album art, no accounts.
-Files are only ever read. Nothing is copied, moved, tagged or deleted.
+Pips is an offline macOS player for music files you already have. It draws its titles, icons and sliders as white dots on black.
+It reads your music files and never copies, moves, retags or deletes them.
 
 ## Build
 
-Needs Xcode (macOS 14 or later).
+You need Xcode and macOS 14 or later.
 
     ./build.sh                     # creates build/Pips.app
     swift test                     # runs the tests
     SNAPSHOT_DIR=/tmp swift test   # also saves pictures of the window
 
-macOS may ask for folder access again after a rebuild. Setting `SIGN_ID` to your signing identity avoids that.
+macOS may ask for folder access again after a rebuild. To avoid that, set `SIGN_ID` to your signing identity.
 
 ## Use
 
@@ -19,39 +19,61 @@ macOS may ask for folder access again after a rebuild. Setting `SIGN_ID` to your
 | --- | --- |
 | Space | Play or pause |
 | Return | Play the selected row |
-| S | Shuffle on or off, without interrupting the song |
-| / or ⌘F | Search. Escape clears it |
-| ⌘→ ⌘← | Next, previous |
-| ⌘↑ ⌘↓ | Volume |
-| ⌘Return, ⌘E | Play next, add to queue |
-| Delete | Remove from Up Next |
-| ⌘1 ⌘2 | Library, Up Next |
-| ⌘O, ⇧⌘O, ⌘R | Add folder, add files, rescan |
+| S | Turn shuffle on or off |
+| / or ⌘F | Search |
+| Escape | Clear the search |
+| ⌘→ and ⌘← | Next and previous |
+| ⌘↑ and ⌘↓ | Volume up and down |
+| ⌘Return | Play the selection next |
+| ⌘E | Add the selection to the queue |
+| Delete | Remove the selection from Up Next |
+| ⌘1 and ⌘2 | Show Library or Up Next |
+| ⌘O | Add a folder |
+| ⇧⌘O | Add files |
+| ⌘R | Rescan |
 
-Closing the window keeps the music playing. Click the Dock icon to reopen it. ⌘Q quits.
+The music keeps playing when you close the window. Click the Dock icon to reopen it. Press ⌘Q to quit.
 
-Turning shuffle on keeps the current song and shuffles everything else after it. Turning it off returns to the normal order.
+When you turn shuffle on, the current song keeps playing and Pips shuffles the rest of the queue after it.
+When you turn shuffle off, the queue returns to its original order.
 
-**Formats:** MP3, M4A (AAC and Apple Lossless), FLAC, WAV, AIFF.
+Pips plays MP3, M4A (AAC and Apple Lossless), FLAC, WAV and AIFF files.
 
-**Search** matches the start of words in the title, artist and album. Japanese and Chinese have no spaces, so a run of
-characters counts as one word and must be searched from its beginning.
+Search matches the start of words in the title, artist and album. Japanese and Chinese text has no spaces, so Pips treats
+each run of characters as one word. Search for it from its first character.
 
 ## Customize
 
-Colours, fonts, row height and shortcuts are in `Sources/Pips/PlayerDefaults.swift`. Edit, then run `./build.sh`.
+Colors, fonts, row height and the single-key shortcuts are in `Sources/Pips/PlayerDefaults.swift`. Edit the file, then run `./build.sh`.
 
-The library is stored in `~/Library/Application Support/Pips`. Set `PIPS_DATA` to use a different folder for experiments.
+Pips stores its library in `~/Library/Application Support/Pips`. Set `PIPS_DATA` to use a different folder.
 
-## Measured
+## Measurements
 
-Apple silicon, macOS 27.0.1, release build, single runs of under a minute, 28 December 2026. Memory is physical footprint from `footprint`.
+I took these on 28 December 2026 on an M1 Pro with 16 GB of memory, running macOS 27.0.1. Pips was a release build.
+Memory is the physical footprint that the macOS `footprint` command reports, added up across all of an app's processes.
 
-| | 108 real MP3s | 100,000 synthetic tracks |
-| --- | --- | --- |
-| Playing, window open | 35 MB | 30 MB |
-| Playing, window closed | 31 MB | 26 MB |
+### Idle memory compared with other apps
 
-- Search at 100,000 tracks: 95th percentile about 20 ms.
-- CPU with the window closed: 1.24%, against 1.28% for a bare AVPlayer on the same MP3.
-- Not measured: Spotify or other players, hour-long sessions, energy use.
+Each app was open with nothing playing. Each number is the median of three launches, measured 25 seconds after opening.
+
+| | Pips | Apple Music 1.7 | Spotify 1.3.14 |
+| --- | ---: | ---: | ---: |
+| Memory | 27 MB | 102 MB | 863 MB |
+| App size | 476 KB | 65 MB | 438 MB |
+
+Spotify also streams music, which Pips does not do. I did not measure the other apps during playback.
+
+### Pips on its own
+
+| Measure | Result | Method |
+| --- | ---: | --- |
+| Memory while playing, window open | 33 MB | median of 3 runs, 108 MP3s |
+| Memory while playing, window closed | 28 MB | median of 3 runs, 108 MP3s |
+| Memory while playing, 100,000 tracks, window open | 30 MB | 1 run, synthetic library |
+| Search across 100,000 tracks | 20 ms | 95th percentile of 100 queries, synthetic library |
+| Launch to window | 0.5 s | median of 5 runs, slowest 1.4 s |
+| Import of 108 MP3s | 0.2 s | median of 5 runs, slowest 0.4 s |
+| CPU while playing, window closed | 1.24% of one core | 1 run of 25 seconds |
+
+A bare AVPlayer used 1.28% of one core on the same MP3. I have not measured battery use or sessions longer than a minute.
