@@ -449,10 +449,13 @@ final class PlayerTests: TemporaryLibraryTest {
         player.seek(to: 8)
         try await wait("seek") { player.elapsed >= 8 }
         player.pause()
-        try player.save()
+        XCTAssertEqual(Player(library: library).elapsed, player.elapsed, accuracy: 0.01, "pausing saves the place")
 
         let restored = Player(library: library)
         restored.volume = 0
+        restored.toggle()
+        restored.pause()
+        XCTAssertGreaterThanOrEqual(Player(library: library).elapsed, 8, "even before the file is ready")
         restored.toggle()
         XCTAssertGreaterThanOrEqual(Player(library: library).elapsed, 8, "resuming keeps the saved place")
         restored.pause()

@@ -26,6 +26,8 @@ final class Player {
     private var reachedEnd = false
     /// Where a restored track will start. Its file stays closed until the listener presses Play.
     private var startAt = 0.0
+    /// The latest seek, until it finishes. The player still reports the old time meanwhile.
+    private var pendingSeek: CMTime?
     private var failuresInARow = 0
     var onChange: () -> Void = {}
 
@@ -60,7 +62,7 @@ final class Player {
 
     var elapsed: Double {
         guard let item else { return startAt }
-        let seconds = item.currentTime().seconds
+        let seconds = (pendingSeek ?? item.currentTime()).seconds
         return track != nil && seconds.isFinite ? max(seconds, 0) : 0
     }
 
@@ -78,6 +80,11 @@ final class Player {
         installMediaCommands()
         watchOutputDevice()
         restore()
+        let timer = Timer.scheduledTimer(withTimeInterval: PlayerDefaults.savePlaceEvery, repeats: true) { [weak self] timer in
+            guard let self else { return timer.invalidate() }
+            MainActor.assumeIsolated { if self.isPlaying { self.saveQuietly() } }
+        }
+        timer.tolerance = 5
     }
 
     // MARK: Saved queue
@@ -149,6 +156,7 @@ final class Player {
     func pause() {
         isPlaying = false
         av.pause()
+        saveQuietly()
         changed()
     }
 
@@ -178,8 +186,14 @@ final class Player {
             startAt = target
             return changed()
         }
-        av.seek(to: CMTime(seconds: target, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero) { [weak self] _ in
-            DispatchQueue.main.async { self?.changed() }
+        let time = CMTime(seconds: target, preferredTimescale: 600)
+        pendingSeek = time
+        av.seek(to: time, toleranceBefore: .zero, toleranceAfter: .zero) { [weak self] _ in
+            DispatchQueue.main.async {
+                guard let self else { return }
+                if self.pendingSeek == time { self.pendingSeek = nil }
+                self.changed()
+            }
         }
     }
 
@@ -244,6 +258,7 @@ final class Player {
 
     private func started(_ item: AVPlayerItem) {
         self.item = item
+        pendingSeek = nil
         av.actionAtItemEnd = .pause
         guard let track else { return }
         errors[track.id] = nil

@@ -37,8 +37,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuItemValidation
 
     /// Waits for the import to finish the batch it is writing before quitting.
     func applicationShouldTerminate(_ app: NSApplication) -> NSApplication.TerminateReply {
-        player.pause()
-        player.saveQuietly()
+        player.pause()  // also saves the queue
         guard let importTask else { return .terminateNow }
         importTask.cancel()
         Task { await importTask.value; app.reply(toApplicationShouldTerminate: true) }

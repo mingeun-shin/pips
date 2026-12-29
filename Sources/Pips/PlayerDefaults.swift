@@ -16,6 +16,7 @@ enum PlayerDefaults {
 
     // Behaviour
     static let previousRestartsAfter = 3.0  // seconds
+    static let savePlaceEvery = 30.0  // seconds, so a crash loses little of a long song
     static let volumeStep: Float = 0.05
 
     // Single-key shortcuts, active whenever you are not typing in search
