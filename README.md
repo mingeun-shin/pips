@@ -20,11 +20,14 @@ You only do steps 2 and 3 once for each version you download.
 ## Add and remove music
 
 Drop folders or files onto the window, or use the File menu. Pips plays MP3, M4A (AAC and Apple Lossless), FLAC, WAV and AIFF files.
-Press ⌘R after you add files to a folder that is already in Pips.
+Pips looks for new and changed files in your folders each time you open it. Press ⌘R to check again while it is open.
 
 To remove a folder, choose it under **File > Remove Folder**. To remove a song that you added by itself, right-click it and choose
 **Remove from Library**. A song inside an added folder can only be removed with its folder. Pips takes removed songs out of the
 library and the queue, and leaves the files on your Mac.
+
+If you move or delete files yourself, their songs stay in the list as `file missing`. Choose **File > Remove Missing Songs** to clear them out.
+Songs in an offline folder or on an unplugged drive are kept.
 
 ## Keyboard shortcuts
 
@@ -50,6 +53,7 @@ library and the queue, and leaves the files on your Mac.
 
 The music keeps playing when you close the window. Click the Dock icon to reopen it. Press ⌘Q to quit.
 Pips remembers the queue, the song and your place in it. It opens paused, so press Space to continue.
+It saves the queue when you quit and each time a song starts. A queue of more than 10,000 songs is saved only when you quit.
 
 When you turn shuffle on, the current song keeps playing and Pips shuffles the rest of the queue after it.
 When you turn shuffle off, the queue returns to its original order.

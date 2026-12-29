@@ -189,6 +189,21 @@ final class Library {
         return ids
     }
 
+    /// Songs the last scan could not find and that are still gone. Songs on an unplugged drive or in an offline folder do not count.
+    func missingTracks() throws -> Set<Int64> {
+        let files = FileManager.default
+        let offline = try sources().filter { !files.fileExists(atPath: $0) }
+        var ids = Set<Int64>()
+        try db.run("SELECT id,path FROM tracks WHERE available=0") {
+            let path = $0.string(1)
+            let drive = path.hasPrefix("/Volumes/") ? path.split(separator: "/").prefix(2).map { "/" + $0 }.joined() : "/"
+            var info = stat()
+            if files.fileExists(atPath: drive), !offline.contains(where: { path.hasPrefix($0 + "/") }),
+               stat(path, &info) != 0, errno == ENOENT { ids.insert($0.int(0)) }
+        }
+        return ids
+    }
+
     /// The same warning about reused IDs applies as for removeSource.
     func removeTracks(_ ids: Set<Int64>) throws {
         try db.transaction { for id in ids { try db.run("DELETE FROM tracks WHERE id=?", [id]) } }

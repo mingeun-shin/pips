@@ -86,7 +86,6 @@ final class Player {
         var position: Double
     }
 
-    // shortcut: saved only on quit, so a crash brings back the previous session. Save on track changes if that matters.
     func save() throws {
         var saved = Saved(queue: queue, position: elapsed)
         if reachedEnd {
@@ -95,6 +94,14 @@ final class Player {
         }
         try library.savePlayback(String(decoding: JSONEncoder().encode(saved), as: UTF8.self))
     }
+
+    func saveQuietly() {
+        do { try save() } catch { NSLog("Pips could not save the queue: %@", error.localizedDescription) }
+    }
+
+    /// Keeps the queue safe from a crash.
+    // shortcut: queues over 10,000 songs are saved only on quit, because encoding 100,000 adds about 18 MB. Store the cursor by itself if that matters.
+    private func saveNewSong() { if queue.items.count <= 10_000 { saveQuietly() } }
 
     /// Comes back paused. An unreadable queue is ignored, because it must never stop the app from opening.
     private func restore() {
@@ -208,7 +215,8 @@ final class Player {
         let item = AVPlayerItem(url: URL(fileURLWithPath: track.path))
         av.insert(item, after: nil)
         started(item)
-        if start > 0 { seek(to: start) }
+        // A restored song is already saved with its position, which the player does not know until the seek finishes.
+        if start > 0 { seek(to: start) } else { saveNewSong() }
         av.play()
         changed()
     }
@@ -285,6 +293,7 @@ final class Player {
         queue = next.queue
         track = queue.current.flatMap(library.track)
         started(next.item)
+        saveNewSong()
         changed()
     }
 

@@ -23,7 +23,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuItemValidation
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.mainMenu = mainMenu()
-        checkSources()
+        checkSources(thenRescan: true)
         showWindow()
         NSApp.activate()
     }
@@ -38,7 +38,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuItemValidation
     /// Waits for the import to finish the batch it is writing before quitting.
     func applicationShouldTerminate(_ app: NSApplication) -> NSApplication.TerminateReply {
         player.pause()
-        do { try player.save() } catch { NSLog("Pips could not save the queue: %@", error.localizedDescription) }
+        player.saveQuietly()
         guard let importTask else { return .terminateNow }
         importTask.cancel()
         Task { await importTask.value; app.reply(toApplicationShouldTerminate: true) }
@@ -67,13 +67,16 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuItemValidation
     func isOffline(_ path: String) -> Bool { offline.contains { path.hasPrefix($0 + "/") } }
 
     /// Off the main thread because a sleeping or missing network drive can block.
-    private func checkSources() {
+    private func checkSources(thenRescan: Bool = false) {
         let sources = (try? library.sources()) ?? []
         Task.detached {
             let missing = sources.filter { !FileManager.default.fileExists(atPath: $0) }
             await MainActor.run {
                 self.offline = missing
                 self.window?.refresh()
+                guard thenRescan else { return }
+                let paths = sources.filter { !missing.contains($0) } + ((try? self.library.looseFiles()) ?? [])
+                if !paths.isEmpty { self.startImport(paths, quietly: true) }
             }
         }
     }
@@ -119,7 +122,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuItemValidation
     func menuNeedsUpdate(_ menu: NSMenu) {
         menu.removeAllItems()
         for folder in (try? library.sources()) ?? [] {
-            let item = menu.addItem(withTitle: (folder as NSString).abbreviatingWithTildeInPath, action: #selector(confirmRemoval), keyEquivalent: "")
+            let item = menu.addItem(withTitle: (folder as NSString).abbreviatingWithTildeInPath, action: #selector(confirmRemoval(_:)), keyEquivalent: "")
             item.representedObject = folder
         }
         if menu.items.isEmpty { menu.addItem(withTitle: "No Folders Added", action: nil, keyEquivalent: "") }
@@ -149,11 +152,27 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuItemValidation
 
     func removeSongs(_ ids: [Int64]) {
         let songs = removable(ids)
+        var detail = songs.count == 1 ? "It leaves the library and the queue. The file stays where it is." : "They leave the library and the queue. The files stay where they are."
+        if songs.count < ids.count { detail += " Selected songs that belong to an added folder are kept." }
+        confirmRemoval(of: songs, detail)
+    }
+
+    @objc func removeMissing() {
+        do {
+            let songs = try library.missingTracks()
+            if songs.isEmpty {
+                message = "no missing songs / rescan after you move or delete files"
+                window?.refresh()
+            }
+            confirmRemoval(of: songs, "Pips can no longer find \(songs.count == 1 ? "its file" : "their files"). \(songs.count == 1 ? "It leaves" : "They leave") the library and the queue.")
+        } catch { report(error) }
+    }
+
+    private func confirmRemoval(of songs: Set<Int64>, _ detail: String) {
         guard let first = songs.first else { return }
         let alert = NSAlert()
         alert.messageText = songs.count == 1 ? "Remove “\(library.track(first)?.title ?? "")” from Pips?" : "Remove \(songs.count) songs from Pips?"
-        alert.informativeText = songs.count == 1 ? "It leaves the library and the queue. The file stays where it is." : "They leave the library and the queue. The files stay where they are."
-        if songs.count < ids.count { alert.informativeText += " Selected songs that belong to an added folder are kept." }
+        alert.informativeText = detail
         alert.addButton(withTitle: "Remove")
         alert.addButton(withTitle: "Cancel")
         guard alert.runModal() == .alertFirstButtonReturn else { return }
@@ -174,7 +193,8 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuItemValidation
         try player.save()
     }
 
-    private func startImport(_ paths: [String]) {
+    /// A quiet import says nothing at the end unless it added or updated songs.
+    private func startImport(_ paths: [String], quietly: Bool = false) {
         guard importTask == nil else { return }
         importProgress = .init()
         message = nil
@@ -189,7 +209,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuItemValidation
                 result = .success(try await importer.run(paths))
             } catch { result = .failure(error) }
             let cancelled = Task.isCancelled
-            await MainActor.run { self.importFinished(result, cancelled: cancelled) }
+            await MainActor.run { self.importFinished(result, cancelled: cancelled, quietly: quietly) }
         }
         window?.refresh()
     }
@@ -204,10 +224,11 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuItemValidation
         window?.libraryChanged()
     }
 
-    private func importFinished(_ result: Result<Importer.Progress, Error>, cancelled: Bool) {
+    private func importFinished(_ result: Result<Importer.Progress, Error>, cancelled: Bool, quietly: Bool) {
         importTask = nil
         importProgress = nil
         switch result {
+        case .success(let p) where quietly && p.imported == 0: break
         case .success(let p):
             failures = p.failures
             message = "\(cancelled ? "cancelled" : "done") / \(p.imported) added or updated / \(p.unchanged) unchanged / \(p.failed) failed\(p.failed > 0 ? " (hover to see)" : "")"
@@ -241,7 +262,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuItemValidation
 
     func validateMenuItem(_ item: NSMenuItem) -> Bool {
         switch item.action {
-        case #selector(addFolder), #selector(addFiles), #selector(rescan), #selector(confirmRemoval): return importTask == nil
+        case #selector(addFolder), #selector(addFiles), #selector(rescan), #selector(confirmRemoval(_:)), #selector(removeMissing): return importTask == nil
         case #selector(locate): return importTask == nil && !offline.isEmpty
         case #selector(volumeUp), #selector(volumeDown): return !(window?.window?.firstResponder is NSTextView)
         default: return true
@@ -271,6 +292,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuItemValidation
         let file = bar.items.last!.submenu!
         file.insertItem(withTitle: "Remove Folder", action: nil, keyEquivalent: "", at: file.indexOfItem(withTitle: "Locate Offline Folder…") + 1).submenu = folders
         file.insertItem(withTitle: "Remove from Library…", action: #selector(MainWindow.removeFromLibrary), keyEquivalent: "", at: file.indexOfItem(withTitle: "Remove Folder") + 1)
+        file.insertItem(withTitle: "Remove Missing Songs…", action: #selector(removeMissing), keyEquivalent: "", at: file.indexOfItem(withTitle: "Remove from Library…") + 1)
         menu("Edit", [("Undo", Selector(("undo:")), "z"), ("Redo", Selector(("redo:")), "Z"), nil, ("Cut", #selector(NSText.cut(_:)), "x"),
                       ("Copy", #selector(NSText.copy(_:)), "c"), ("Paste", #selector(NSText.paste(_:)), "v"),
                       ("Select All", #selector(NSText.selectAll(_:)), "a"), nil, ("Find", #selector(MainWindow.focusSearch), "f")])

@@ -193,6 +193,22 @@ final class LibraryTests: TemporaryLibraryTest {
         XCTAssertEqual(try all().map(\.available), [true])
     }
 
+    func testOnlySongsThatAreReallyGoneCountAsMissing() async throws {
+        let paths = try ["back.wav", "gone.wav", "kept.wav"].map { try makeWAV($0) }
+        let other = folder.appending(path: "other").path
+        try FileManager.default.createDirectory(atPath: other, withIntermediateDirectories: true)
+        try FileManager.default.copyItem(atPath: paths[0], toPath: other + "/offline.wav")
+        try library.addSource(music); try library.addSource(other)
+        try await scan([music, other])
+        for path in [paths[0], paths[1], other + "/offline.wav"] { try FileManager.default.removeItem(atPath: path) }
+        try await scan([music, other])
+        try makeWAV("back.wav")  // returned after the scan
+        try FileManager.default.removeItem(atPath: other)
+        try library.db.run("INSERT INTO tracks(path,title,artist,album,disc,number,duration,size,mtime,available) VALUES('/Volumes/Pips Unplugged Drive/x.wav','x','','',0,0,1,1,1,0)")
+        library.invalidate()
+        XCTAssertEqual(try library.missingTracks(), [try XCTUnwrap(all("gone").first).id])
+    }
+
     func testNestedFoldersCollapseAndLooseFilesAreKnown() async throws {
         try library.addSource(music + "/sub"); try library.addSource(music); try library.addSource(music + "/sub")
         XCTAssertEqual(try library.sources(), [music])
@@ -372,6 +388,31 @@ final class PlayerTests: TemporaryLibraryTest {
         }
     }
 
+    func testEachNewSongSavesTheQueue() async throws {
+        for i in 1...3 { try makeWAV("\(i).wav", seconds: i == 1 ? 1 : 20) }
+        try await scan([music])
+        let ids = try all().map(\.id)
+        let player = Player(library: library)
+        player.volume = 0; player.shuffle = false; player.repeatMode = .off
+        func saved() -> Int64? { Player(library: library).track?.id }
+        player.play(ids, at: 0)
+        XCTAssertEqual(saved(), ids[0])
+        try await wait("the second song") { player.track?.id == ids[1] }
+        XCTAssertEqual(saved(), ids[1], "saved when one song runs into the next")
+        player.next()
+        XCTAssertEqual(saved(), ids[2])
+        player.seek(to: 8)
+        try await wait("seek") { player.elapsed >= 8 }
+        player.pause()
+        try player.save()
+
+        let restored = Player(library: library)
+        restored.volume = 0
+        restored.toggle()
+        XCTAssertGreaterThanOrEqual(Player(library: library).elapsed, 8, "resuming keeps the saved place")
+        restored.pause()
+    }
+
     func testRemovingAFolderForgetsItsSongsButKeepsTheFiles() async throws {
         _ = NSApplication.shared
         let other = folder.appending(path: "music2").path  // shares the start of its name with "music"
@@ -499,6 +540,52 @@ final class PlayerTests: TemporaryLibraryTest {
         XCTAssertTrue(loose.allSatisfy(FileManager.default.fileExists))
         window.window?.close()
         try await wait("window release") { app.window == nil }
+    }
+
+    func testOpeningRescansAndMissingSongsCanBeRemoved() async throws {
+        _ = NSApplication.shared
+        let a = try makeWAV("a.wav"); try makeWAV("b.wav")
+        try library.addSource(music)
+        try await scan([music])
+        let ids = try all().map(\.id)
+        try FileManager.default.removeItem(atPath: a)
+        try makeWAV("c.wav")
+        let app = try AppController(libraryPath: library.path)
+        app.browse.sort = .title
+        app.player.volume = 0
+        app.applicationDidFinishLaunching(Notification(name: NSApplication.didFinishLaunchingNotification))
+        try await wait("the new song") { !app.isImporting && app.visibleTracks().count == 3 }
+        XCTAssertEqual(app.library.track(ids[0])?.available, false)
+
+        app.player.addToQueue(ids)
+        func choose(_ button: String) {
+            let press = Timer(timeInterval: 0.2, repeats: false) { _ in
+                MainActor.assumeIsolated {
+                    func buttons(_ view: NSView) -> [NSButton] { (view as? NSButton).map { [$0] } ?? view.subviews.flatMap(buttons) }
+                    NSApp.modalWindow?.contentView.map(buttons)?.first { $0.title == button }?.performClick(nil)
+                }
+            }
+            RunLoop.main.add(press, forMode: .common)
+            app.removeMissing()
+        }
+        choose("Cancel")
+        XCTAssertEqual(app.visibleTracks().count, 3)
+        choose("Remove")
+        XCTAssertEqual(app.visibleTracks().count, 2)
+        XCTAssertEqual(app.player.queue.items, [ids[1]])
+        XCTAssertEqual(Player(library: app.library).queue.items, [ids[1]], "the saved queue forgets it")
+        app.removeMissing()  // nothing left, so no question is asked
+        XCTAssertTrue(app.statusText(shown: 2).contains("no missing songs"))
+        app.window?.window?.close()
+        try await wait("window release") { app.window == nil }
+
+        try library.db.run("UPDATE tracks SET available=0 WHERE id=?", [ids[1]])  // the rescan puts this right, which shows that it ran
+        let again = try AppController(libraryPath: library.path)
+        again.applicationDidFinishLaunching(Notification(name: NSApplication.didFinishLaunchingNotification))
+        try await wait("a rescan that adds nothing new") { !again.isImporting && again.library.track(ids[1])?.available == true }
+        XCTAssertEqual(again.statusText(shown: 2), "2 tracks", "an unchanged library opens without a message")
+        again.window?.window?.close()
+        try await wait("window release") { again.window == nil }
     }
 
     func testAddButtonsAreOffDuringAScan() async throws {

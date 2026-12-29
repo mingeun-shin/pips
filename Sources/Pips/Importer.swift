@@ -47,8 +47,9 @@ struct Importer {
     private mutating func scan(folder: String) async throws {
         let files = FileManager.default.enumerator(at: URL(fileURLWithPath: folder), includingPropertiesForKeys: nil,
                                                    options: [.skipsHiddenFiles, .skipsPackageDescendants], errorHandler: { _, _ in true })
-        while !Task.isCancelled, let url = autoreleasepool(invoking: { files?.nextObject() as? URL }) {
-            if Self.extensions.contains(url.pathExtension.lowercased()) { try await add(url.path) }
+        // The path is read inside the pool too, or a large folder leaves megabytes of temporary objects behind.
+        while !Task.isCancelled, let path = autoreleasepool(invoking: { (files?.nextObject() as? URL)?.path }) {
+            if Self.extensions.contains((path as NSString).pathExtension.lowercased()) { try await add(path) }
         }
         try flush()
         // Only a finished scan of a folder that is still there may mark files missing.
