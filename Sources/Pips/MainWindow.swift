@@ -8,7 +8,17 @@ struct BrowseState {
     var showsFolders: Bool { tab == .folders }
     /// The open folder in the Folders tab. nil shows the added folders.
     var folder: String?
-    var selectedFolders: Set<String> = []
+    /// Where the listener was in each folder they opened, until Pips quits. The top has an empty path.
+    var places: [String: Place] = [:]
+    struct Place {
+        var folders: Set<String> = []
+        var songs: Set<Int64> = []
+        var scroll: CGFloat = 0
+    }
+    var place: Place {
+        get { places[folder ?? ""] ?? Place() }
+        set { places[folder ?? ""] = newValue }
+    }
     var query = ""
     var sort = Sort(rawValue: UserDefaults.standard.string(forKey: "sort") ?? "") ?? .artist
     var selectedTracks: Set<Int64> = []
@@ -348,12 +358,13 @@ final class MainWindow: NSWindowController, NSWindowDelegate, NSTableViewDataSou
         }
         if ids != old { draggedRows = [] }
         table.reloadData()
+        let place = app.browse.place, songs = app.browse.showsFolders ? place.songs : app.browse.selectedTracks
         let rows = app.browse.showsQueue ? app.browse.selectedQueueRows.filteredIndexSet { $0 < ids.count }
-            : IndexSet(folders.indices.filter { app.browse.selectedFolders.contains(folders[$0].path) })
-                .union(app.browse.selectedTracks.isEmpty ? [] : IndexSet(ids.indices.filter { app.browse.selectedTracks.contains(ids[$0]) }.map { $0 + folders.count }))
+            : IndexSet(folders.indices.filter { place.folders.contains(folders[$0].path) })
+                .union(songs.isEmpty ? [] : IndexSet(ids.indices.filter { songs.contains(ids[$0]) }.map { $0 + folders.count }))
         table.selectRowIndexes(rows, byExtendingSelection: false)
         window?.contentView?.layoutSubtreeIfNeeded()
-        table.scroll(NSPoint(x: 0, y: app.browse.scroll[app.browse.tab] ?? 0))
+        table.scroll(NSPoint(x: 0, y: app.browse.showsFolders ? place.scroll : app.browse.scroll[app.browse.tab] ?? 0))
         refresh()
     }
 
@@ -522,12 +533,15 @@ final class MainWindow: NSWindowController, NSWindowDelegate, NSTableViewDataSou
     func tableViewSelectionDidChange(_ notification: Notification) {
         guard !restoring else { return }
         if app.browse.showsQueue { return app.browse.selectedQueueRows = table.selectedRowIndexes }
-        app.browse.selectedTracks = Set(songs(at: table.selectedRowIndexes))
-        if app.browse.showsFolders { app.browse.selectedFolders = Set(folders(at: table.selectedRowIndexes).map(\.path)) }
+        let songs = Set(songs(at: table.selectedRowIndexes))
+        guard app.browse.showsFolders else { return app.browse.selectedTracks = songs }
+        app.browse.place.folders = Set(folders(at: table.selectedRowIndexes).map(\.path))
+        app.browse.place.songs = songs
     }
 
     private func saveScroll() {
-        app.browse.scroll[app.browse.tab] = scroll.contentView.bounds.minY
+        let y = scroll.contentView.bounds.minY
+        if app.browse.showsFolders { app.browse.place.scroll = y } else { app.browse.scroll[app.browse.tab] = y }
     }
 
     /// Saves the scroll position first, so an import running in the background never moves the list.
@@ -548,15 +562,23 @@ final class MainWindow: NSWindowController, NSWindowDelegate, NSTableViewDataSou
         reload()
     }
 
-    /// Going back selects the folder that was open.
+    /// Returns to the row last selected there, or the top row the first time. Going back selects the folder that was open.
     private func open(_ folder: String?, selecting selected: String? = nil) {
+        saveScroll()
         app.browse.folder = folder
-        app.browse.selectedFolders = selected.map { [$0] } ?? []
-        app.browse.selectedTracks = []
-        app.browse.scroll[.folders] = 0
+        if let selected {
+            app.browse.place.folders = [selected]
+            app.browse.place.songs = []
+        }
         reload()
-        if table.selectedRow >= 0 { table.scrollRowToVisible(table.selectedRow) }
+        selectTopRow()
+        table.scrollRowToVisible(table.selectedRow)
         window?.makeFirstResponder(table)
+    }
+
+    /// So the arrow keys and Return work right away.
+    private func selectTopRow() {
+        if table.selectedRow < 0 && rowCount > 0 { table.selectRowIndexes([0], byExtendingSelection: false) }
     }
 
     @objc private func goBack() {
@@ -565,7 +587,10 @@ final class MainWindow: NSWindowController, NSWindowDelegate, NSTableViewDataSou
 
     @objc func showLibrary() { show(.library) }
     @objc func showQueue() { show(.queue) }
-    @objc func showFolders() { show(.folders) }
+    @objc func showFolders() {
+        show(.folders)
+        selectTopRow()
+    }
     @objc func nextTrack() { player.next() }
     @objc func previousTrack() { player.previous() }
     @objc func toggleShuffle() { player.shuffle.toggle() }

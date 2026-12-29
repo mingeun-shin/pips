@@ -78,7 +78,7 @@ or the bitrate of any other file (`MP3 320K`). Pips does not change your Mac's o
 The Folders tab shows your music the way it is arranged in Finder, in the same name order. A folder of songs works like a playlist:
 add, remove or rename files in Finder, and Pips picks up the changes the next time it opens or when you press ⌘R.
 
-Double-click a folder to open it. Double-click a song to play it and the songs next to it. **PLAY ALL** plays the open folder and
+Double-click a folder to open it. Pips remembers your place in each folder until you quit. Double-click a song to play it and the songs next to it. **PLAY ALL** plays the open folder and
 everything in its subfolders. Right-click a folder to play it, play it next or add it to the queue.
 Songs that you added one by one are listed under your added folders.
 

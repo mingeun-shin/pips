@@ -212,6 +212,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuItemValidation
         failures = []
         self.message = message
         browse.selectedTracks.subtract(ids)
+        for folder in browse.places.keys { browse.places[folder]?.songs.subtract(ids) }
         browse.selectedQueueRows = []
         player.forget(ids)
         window?.libraryChanged()
