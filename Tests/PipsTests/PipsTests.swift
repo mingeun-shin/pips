@@ -750,6 +750,73 @@ final class PlayerTests: TemporaryLibraryTest {
         try await wait("window release") { app.window == nil }
     }
 
+    func testFoldersTabBrowsesAndPlaysInFinderOrder() async throws {
+        _ = NSApplication.shared
+        for name in ["Joji/Nectar", "Joji/BALLADS 1", "Mix 10", "Mix 2", "Empty", "Mix 2x"] {
+            try FileManager.default.createDirectory(atPath: music + "/" + name, withIntermediateDirectories: true)
+        }
+        let names = ["top.wav", "Joji/Nectar/10 b.wav", "Joji/Nectar/2 a.wav", "Joji/BALLADS 1/1.wav", "Joji/single.wav", "Mix 10/x.wav", "Mix 2/y.wav", "Mix 2x/z.wav"]
+        for name in names { try makeWAV(name) }
+        let outside = folder.appending(path: "loose.wav").path
+        try FileManager.default.copyItem(atPath: music + "/top.wav", toPath: outside)
+        let app = try AppController(libraryPath: library.path)
+        app.player.volume = 0; app.player.shuffle = false; app.player.repeatMode = .off
+        app.add([music, outside])
+        try await wait("scan") { !app.isImporting }
+        app.showWindow()
+        let window = try XCTUnwrap(app.window), content = try XCTUnwrap(window.window?.contentView)
+        let table = try XCTUnwrap(content.subviews.compactMap { $0 as? NSScrollView }.first?.documentView as? NSTableView)
+        func path(_ id: Int64) -> String { app.library.track(id)!.path.replacingOccurrences(of: music + "/", with: "") }
+        func rows() -> [String] {
+            (0..<table.numberOfRows).map { row in
+                let cell = window.tableView(table, viewFor: nil, row: row) as! TrackCell
+                return cell.folder.map { "\($0.name)/ \($0.count)" } ?? (cell.track!.path as NSString).lastPathComponent
+            }
+        }
+        func press(_ key: String, on row: Int? = nil) throws {
+            if let row { table.selectRowIndexes([row], byExtendingSelection: false) }
+            table.keyDown(with: try XCTUnwrap(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [.function, .numericPad], timestamp: 0,
+                windowNumber: 0, context: nil, characters: key, charactersIgnoringModifiers: key, isARepeat: false, keyCode: 0)))
+        }
+        let left = "\u{F702}", right = "\u{F703}"
+        window.showFolders()
+        XCTAssertEqual(rows(), ["music/ 8", "loose.wav"])
+        try press(right, on: 0)
+        XCTAssertEqual(rows(), ["Joji/ 4", "Mix 2/ 1", "Mix 2x/ 1", "Mix 10/ 1", "top.wav"], "2 comes before 10, and folders without songs are left out")
+        try press("\r", on: 0)
+        XCTAssertEqual(rows(), ["BALLADS 1/ 1", "Nectar/ 2", "single.wav"])
+        XCTAssertEqual(app.statusText(shown: 1, folders: 2), "2 folders / 1 track / done / 9 added or updated / 0 unchanged / 0 failed")
+
+        XCTAssertTrue(app.statusText(shown: 0, folders: 1).hasPrefix("1 folder / done"))
+
+        window.playFolder()
+        XCTAssertNil(app.player.track, "nothing selected")
+        table.selectRowIndexes([1, 2], byExtendingSelection: false)
+        window.addToQueue()
+        XCTAssertEqual(app.player.queue.items.map(path), ["Joji/Nectar/2 a.wav", "Joji/Nectar/10 b.wav", "Joji/single.wav"])
+        try press("\r", on: 2)
+        XCTAssertEqual(app.player.queue.items.map(path), ["Joji/single.wav"], "a song plays with the songs beside it")
+        try press(left)
+        XCTAssertEqual(app.browse.selectedFolders, [music + "/Joji"], "going back selects the folder that was open")
+        XCTAssertEqual(table.selectedRowIndexes, [0])
+        window.playFolder()
+        XCTAssertEqual(app.player.queue.items.map(path), ["Joji/BALLADS 1/1.wav", "Joji/Nectar/2 a.wav", "Joji/Nectar/10 b.wav", "Joji/single.wav"])
+        app.player.pause()
+        XCTAssertEqual(app.songs(under: nil).count, 9)
+
+        try press(left)
+        try press(left)
+        XCTAssertNil(app.browse.folder)
+        try press(right, on: 0)
+        window.showLibrary()
+        XCTAssertEqual(table.numberOfRows, 9)
+        app.remove(folder: music)
+        window.showFolders()
+        XCTAssertEqual(rows(), ["loose.wav"], "a removed folder closes")
+        window.window?.close()
+        try await wait("window release") { app.window == nil }
+    }
+
     /// When the track started, on the system clock, worked out from its position partway through.
     private func startTime(of player: Player) -> Double {
         while true {

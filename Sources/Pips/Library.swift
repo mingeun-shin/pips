@@ -15,6 +15,12 @@ struct Track {
     var available = true
 }
 
+struct Folder: Equatable {
+    var path: String
+    var count: Int
+    var name: String { (path as NSString).lastPathComponent }
+}
+
 struct DatabaseError: LocalizedError {
     let message: String
     var errorDescription: String? { message }
@@ -148,6 +154,48 @@ final class Library {
         try db.run("SELECT rowid FROM search WHERE search MATCH ?", [match]) { hits.insert($0.int(0)) }
         // Filtering the sorted list is about 4x faster than having SQLite sort the matches.
         return hits.isEmpty ? [] : sorted.filter(hits.contains)
+    }
+
+    /// The folders directly inside a folder that hold songs at any depth, in Finder's order. nil gives the added folders.
+    func folders(in folder: String?) throws -> [Folder] {
+        var found: [Folder] = []
+        if let folder {
+            try db.run("""
+                SELECT substr(rest,1,instr(rest,'/')-1) AS name, count(*) FROM (SELECT substr(path,length(?1)+2) AS rest FROM tracks
+                WHERE path >= ?1||'/' AND path < ?1||'0') WHERE instr(rest,'/')>0 GROUP BY name
+                """, [folder]) { found.append(Folder(path: folder + "/" + $0.string(0), count: Int($0.int(1)))) }
+        } else {
+            for source in try sources() {
+                try db.run("SELECT count(*) FROM tracks WHERE path >= ?1||'/' AND path < ?1||'0'", [source]) { found.append(Folder(path: source, count: Int($0.int(0)))) }
+            }
+        }
+        return found.sorted { Self.comesBefore([$0.name, $0.path], [$1.name, $1.path]) }
+    }
+
+    /// Songs in Finder's order, subfolders first to match the list on screen. nil gives the added folders, then songs added one by one.
+    func songs(in folder: String?, includingSubfolders: Bool) throws -> [Int64] {
+        guard let folder else {
+            let inFolders = includingSubfolders ? try folders(in: nil).flatMap { try songs(in: $0.path, includingSubfolders: true) } : []
+            var loose: [(id: Int64, name: [String])] = []
+            try db.run("SELECT id,path FROM tracks WHERE \(Self.isLoose)") { loose.append(($0.int(0), [($0.string(1) as NSString).lastPathComponent])) }
+            return inFolders + loose.sorted { Self.comesBefore($0.name, $1.name) }.map(\.id)
+        }
+        var found: [(id: Int64, parts: [String])] = []
+        try db.run("SELECT id, substr(path,length(?1)+2) AS rest FROM tracks WHERE path >= ?1||'/' AND path < ?1||'0' AND (?2 OR instr(rest,'/')=0)",
+                   [folder, includingSubfolders ? 1 : 0]) { found.append(($0.int(0), $0.string(1).split(separator: "/").map(String.init))) }
+        return found.sorted { Self.comesBefore($0.parts, $1.parts) }.map(\.id)
+    }
+
+    /// Compares paths one name at a time the way Finder does, so "2" comes before "10". The last name is the file.
+    private static func comesBefore(_ a: [String], _ b: [String]) -> Bool {
+        for i in 0..<min(a.count, b.count) {
+            let aIsFile = i == a.count - 1, bIsFile = i == b.count - 1
+            if aIsFile != bIsFile { return bIsFile }
+            if a[i] == b[i] { continue }
+            let order = a[i].localizedStandardCompare(b[i])
+            return order == .orderedSame ? a[i] < b[i] : order == .orderedAscending
+        }
+        return false
     }
 
     func track(_ id: Int64) -> Track? {

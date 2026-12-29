@@ -37,7 +37,7 @@ Songs in an offline folder or on an unplugged drive are kept.
 | Key | Action |
 | --- | --- |
 | Space | Play or pause |
-| Return | Play the selected row |
+| Return | Play the selected song or open the selected folder |
 | S | Turn shuffle on or off |
 | R | Change repeat: off, all, one |
 | / or ⌘F | Search |
@@ -47,7 +47,8 @@ Songs in an offline folder or on an unplugged drive are kept.
 | ⌘Return | Play the selection next |
 | ⌘E | Add the selection to the queue |
 | Delete | Remove the selection from Up Next |
-| ⌘1 and ⌘2 | Show Library or Up Next |
+| ⌘1, ⌘2 and ⌘3 | Show Library, Up Next or Folders |
+| → and ← | Open the selected folder, or go back |
 | ⌘O | Add a folder |
 | ⇧⌘O | Add files |
 | ⌘R | Rescan |
@@ -71,6 +72,15 @@ Repeat one plays the same song until you change it.
 
 Songs follow each other without a gap. A label under the time shows the bit depth and sample rate of a lossless file (`FLAC 24/192`)
 or the bitrate of any other file (`MP3 320K`). Pips does not change your Mac's output sample rate to match the file.
+
+## Folders
+
+The Folders tab shows your music the way it is arranged in Finder, in the same name order. A folder of songs works like a playlist:
+add, remove or rename files in Finder, and Pips picks up the changes the next time it opens or when you press ⌘R.
+
+Double-click a folder to open it. Double-click a song to play it and the songs next to it. **PLAY ALL** plays the open folder and
+everything in its subfolders. Right-click a folder to play it, play it next or add it to the queue.
+Songs that you added one by one are listed under your added folders.
 
 ## Search
 

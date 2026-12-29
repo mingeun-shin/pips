@@ -64,7 +64,33 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuItemValidation
         }
     }
 
-    func isOffline(_ path: String) -> Bool { offline.contains { path.hasPrefix($0 + "/") } }
+    /// What the Folders tab shows. Goes back to the top if the open folder is no longer in the library.
+    func openFolder() -> (folders: [Folder], songs: [Int64]) {
+        do {
+            if let folder = browse.folder, try !library.sources().contains(where: { folder == $0 || folder.hasPrefix($0 + "/") }) { browse.folder = nil }
+            return (try library.folders(in: browse.folder), try library.songs(in: browse.folder, includingSubfolders: false))
+        } catch {
+            message = error.localizedDescription
+            return ([], [])
+        }
+    }
+
+    /// Every song in a folder and its subfolders.
+    func songs(under folder: String?) -> [Int64] {
+        do { return try library.songs(in: folder, includingSubfolders: true) } catch {
+            report(error)
+            return []
+        }
+    }
+
+    /// The folder that contains this one, or nil at an added folder or one that has left the library.
+    func parent(of folder: String) -> String? {
+        let parent = (folder as NSString).deletingLastPathComponent
+        let sources = (try? library.sources()) ?? []
+        return !sources.contains(folder) && sources.contains { parent == $0 || parent.hasPrefix($0 + "/") } ? parent : nil
+    }
+
+    func isOffline(_ path: String) -> Bool { offline.contains { path == $0 || path.hasPrefix($0 + "/") } }
 
     /// Off the main thread because a sleeping or missing network drive can block.
     private func checkSources(thenRescan: Bool = false) {
@@ -246,10 +272,11 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuItemValidation
 
     // MARK: Status line
 
-    func statusText(shown: Int) -> String {
+    func statusText(shown: Int, folders: Int = 0) -> String {
         if let p = importProgress { return "scanning / \(p.imported) added / \(p.unchanged) unchanged / \(p.failed) failed / click to cancel" }
         if let folder = offline.first { return "! folder offline: \(folder) / click to locate" }
-        let count = "\(shown) track\(shown == 1 ? "" : "s")"
+        let songs = "\(shown) track\(shown == 1 ? "" : "s")"
+        let count = folders == 0 ? songs : "\(folders) folder\(folders == 1 ? "" : "s")" + (shown == 0 ? "" : " / \(songs)")
         return message.map { "\(count) / \($0)" } ?? count
     }
 
@@ -300,9 +327,9 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuItemValidation
                           ("Previous", #selector(MainWindow.previousTrack), left), ("Shuffle", #selector(MainWindow.toggleShuffle), "s"),
                           ("Repeat", #selector(MainWindow.cycleRepeat), "R"), nil,
                           ("Volume Up", #selector(volumeUp), up), ("Volume Down", #selector(volumeDown), down), nil,
-                          ("Play Next", #selector(MainWindow.playNext), "\r"), ("Add to Queue", #selector(MainWindow.addToQueue), "e"),
+                          ("Play Folder", #selector(MainWindow.playFolder), ""), ("Play Next", #selector(MainWindow.playNext), "\r"), ("Add to Queue", #selector(MainWindow.addToQueue), "e"),
                           ("Remove from Queue", #selector(MainWindow.removeFromQueue), ""), ("Clear Upcoming", #selector(MainWindow.clearUpcoming), "")])
-        menu("Window", [("Library", #selector(MainWindow.showLibrary), "1"), ("Up Next", #selector(MainWindow.showQueue), "2"), nil,
+        menu("Window", [("Library", #selector(MainWindow.showLibrary), "1"), ("Up Next", #selector(MainWindow.showQueue), "2"), ("Folders", #selector(MainWindow.showFolders), "3"), nil,
                         ("Minimize", #selector(NSWindow.performMiniaturize(_:)), "m"), ("Show Player", #selector(showWindow), "0")])
         return bar
     }

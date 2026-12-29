@@ -2,17 +2,26 @@ import AppKit
 
 /// What the listener was looking at. Outlives the window so closing it loses nothing.
 struct BrowseState {
-    var showsQueue = false
+    enum Tab { case library, queue, folders }
+    var tab = Tab.library
+    var showsQueue: Bool { tab == .queue }
+    var showsFolders: Bool { tab == .folders }
+    /// The open folder in the Folders tab. nil shows the added folders.
+    var folder: String?
+    var selectedFolders: Set<String> = []
     var query = ""
     var sort = Sort(rawValue: UserDefaults.standard.string(forKey: "sort") ?? "") ?? .artist
     var selectedTracks: Set<Int64> = []
     var selectedQueueRows = IndexSet()
-    var libraryScroll: CGFloat = 0
-    var queueScroll: CGFloat = 0
+    var scroll: [Tab: CGFloat] = [:]
 }
 
 final class TrackCell: NSView {
     var track: Track?
+    /// Set instead of a track for a folder row.
+    var folder: Folder?
+    /// Where an added folder is, because two can have the same name.
+    var location = ""
     var note: String?
     var isCurrent = false
     var isPlayed = false
@@ -28,13 +37,19 @@ final class TrackCell: NSView {
     }
 
     override func draw(_ dirtyRect: NSRect) {
-        guard let track else { return }
         let columns = Self.columns(bounds.width)
-        let faded = !track.available || note != nil || isPlayed
         if isCurrent {
             PlayerDefaults.accent.setFill()
             NSBezierPath(ovalIn: NSRect(x: PlayerDefaults.margin, y: bounds.midY - 3, width: 6, height: 6)).fill()
         }
+        if let folder {
+            draw(folder.name + "/", columns.title, note != nil ? PlayerDefaults.dim : PlayerDefaults.bright)
+            draw(note.map { "! " + $0 } ?? songs(folder), columns.artist, note != nil ? PlayerDefaults.text : PlayerDefaults.dim)
+            draw(location, columns.album, PlayerDefaults.dim)
+            draw(">", columns.time, PlayerDefaults.dim, .right)
+        }
+        guard let track else { return }
+        let faded = !track.available || note != nil || isPlayed
         draw(track.title, columns.title, isCurrent ? PlayerDefaults.bright : faded ? PlayerDefaults.dim : PlayerDefaults.text)
         if let note = note ?? (track.available ? nil : "file missing") {
             draw("! " + note, columns.artist.union(columns.album), PlayerDefaults.text)
@@ -53,9 +68,12 @@ final class TrackCell: NSView {
                                 withAttributes: [.font: PlayerDefaults.font, .foregroundColor: color, .paragraphStyle: style])
     }
 
+    private func songs(_ folder: Folder) -> String { "\(folder.count) track\(folder.count == 1 ? "" : "s")" }
+
     override func isAccessibilityElement() -> Bool { true }
     override func accessibilityRole() -> NSAccessibility.Role? { .staticText }
     override func accessibilityValue() -> Any? {
+        if let folder { return (isCurrent ? "Contains the current track. " : "") + "\(folder.name), folder, \(note ?? songs(folder))" }
         guard let track else { return nil }
         let state = isCurrent ? "Current track. " : ""
         return state + [track.title, note ?? (track.available ? track.artist : "file missing"), track.album, timeText(track.duration)].joined(separator: ", ")
@@ -156,13 +174,15 @@ final class MainWindow: NSWindowController, NSWindowDelegate, NSTableViewDataSou
     private let scroll = OverlayScrollView()
     private let search = NSTextField()
     private let nowPlaying = NowPlayingView()
-    private var libraryTab, queueTab, playButton, previousButton, nextButton, shuffleButton, repeatButton, addButton, addFolder, addFiles: DotButton!
+    private var libraryTab, queueTab, foldersTab, playButton, previousButton, nextButton, shuffleButton, repeatButton, addButton, addFolder, addFiles: DotButton!
     private var sortButtons: [Sort: NSButton] = [:]
-    private var status: NSButton!
+    private var status, back, playAllButton: NSButton!
     private var progress, volume: NSSlider!
     private var timer: Timer?
     private var waveformPath: String?
     private var waveformTask: Task<Void, Never>?
+    /// Rows are folders first, then songs. Only the Folders tab has folders.
+    private var folders: [Folder] = []
     private var ids: [Int64] = []
     private var restoring = false
     private static let queueRow = NSPasteboard.PasteboardType("io.github.mingeun-shin.pips.queue-row")
@@ -206,6 +226,7 @@ final class MainWindow: NSWindowController, NSWindowDelegate, NSTableViewDataSou
         let root = RootView()
         libraryTab = DotButton(label: "Library", target: self, action: #selector(showLibrary))
         queueTab = DotButton(label: "Up Next", target: self, action: #selector(showQueue))
+        foldersTab = DotButton(label: "Folders", target: self, action: #selector(showFolders))
         previousButton = DotButton(icon: .previous, label: "Previous", target: self, action: #selector(previousTrack))
         playButton = DotButton(icon: .play, label: "Play", target: self, action: #selector(togglePlay))
         nextButton = DotButton(icon: .next, label: "Next", target: self, action: #selector(nextTrack))
@@ -217,6 +238,11 @@ final class MainWindow: NSWindowController, NSWindowDelegate, NSTableViewDataSou
         addButton.toolTip = "Add folder (⌘O)"
         addFolder = DotButton(label: "+ Add folder", target: app, action: #selector(AppController.addFolder))
         addFiles = DotButton(label: "+ Add files", target: app, action: #selector(AppController.addFiles))
+        back = textButton("", #selector(goBack))
+        back.cell?.lineBreakMode = .byTruncatingHead
+        playAllButton = textButton("PLAY ALL", #selector(playOpenFolder))
+        playAllButton.alignment = .right
+        playAllButton.toolTip = "Play this folder and its subfolders"
         for sort in Sort.allCases {
             let button = textButton(sort.rawValue.uppercased(), #selector(changeSort))
             button.identifier = NSUserInterfaceItemIdentifier(sort.rawValue)
@@ -265,8 +291,8 @@ final class MainWindow: NSWindowController, NSWindowDelegate, NSTableViewDataSou
         scroll.drawsBackground = false
         scroll.automaticallyAdjustsContentInsets = false
 
-        let buttons: [DotButton] = [libraryTab, queueTab, previousButton, playButton, nextButton, shuffleButton, repeatButton, addButton]
-        let others: [NSView] = [search, scroll, status, nowPlaying, progress, volume, addFolder, addFiles]
+        let buttons: [DotButton] = [libraryTab, queueTab, foldersTab, previousButton, playButton, nextButton, shuffleButton, repeatButton, addButton]
+        let others: [NSView] = [back, playAllButton, search, scroll, status, nowPlaying, progress, volume, addFolder, addFiles]
         buttons.forEach(root.addSubview)
         sortButtons.values.forEach(root.addSubview)
         others.forEach(root.addSubview)
@@ -285,6 +311,9 @@ final class MainWindow: NSWindowController, NSWindowDelegate, NSTableViewDataSou
         let columns = TrackCell.columns(w)
         libraryTab.frame = NSRect(x: m, y: 34, width: DotButton.width("Library"), height: 34)
         queueTab.frame = NSRect(x: libraryTab.frame.maxX + 24, y: 34, width: DotButton.width("Up Next"), height: 34)
+        foldersTab.frame = NSRect(x: queueTab.frame.maxX + 24, y: 34, width: DotButton.width("Folders"), height: 34)
+        back.frame = NSRect(x: columns.title.minX, y: 78, width: w - columns.title.minX - m - 100, height: 16)
+        playAllButton.frame = NSRect(x: w - m - 80, y: 78, width: 80, height: 16)
         addButton.frame = NSRect(x: w - m - 10, y: 34, width: 14, height: 34)
         search.frame = NSRect(x: columns.album.minX - 2, y: 42, width: addButton.frame.minX - columns.album.minX - 14, height: 18)
         for (sort, column) in [(Sort.title, columns.title), (.artist, columns.artist), (.album, columns.album)] {
@@ -311,14 +340,20 @@ final class MainWindow: NSWindowController, NSWindowDelegate, NSTableViewDataSou
         restoring = true
         defer { restoring = false }
         let old = ids
-        ids = app.browse.showsQueue ? player.queue.items : app.visibleTracks()
+        folders = []
+        switch app.browse.tab {
+        case .library: ids = app.visibleTracks()
+        case .queue: ids = player.queue.items
+        case .folders: (folders, ids) = app.openFolder()
+        }
         if ids != old { draggedRows = [] }
         table.reloadData()
         let rows = app.browse.showsQueue ? app.browse.selectedQueueRows.filteredIndexSet { $0 < ids.count }
-            : app.browse.selectedTracks.isEmpty ? IndexSet() : IndexSet(ids.indices.filter { app.browse.selectedTracks.contains(ids[$0]) })
+            : IndexSet(folders.indices.filter { app.browse.selectedFolders.contains(folders[$0].path) })
+                .union(app.browse.selectedTracks.isEmpty ? [] : IndexSet(ids.indices.filter { app.browse.selectedTracks.contains(ids[$0]) }.map { $0 + folders.count }))
         table.selectRowIndexes(rows, byExtendingSelection: false)
         window?.contentView?.layoutSubtreeIfNeeded()
-        table.scroll(NSPoint(x: 0, y: app.browse.showsQueue ? app.browse.queueScroll : app.browse.libraryScroll))
+        table.scroll(NSPoint(x: 0, y: app.browse.scroll[app.browse.tab] ?? 0))
         refresh()
     }
 
@@ -329,17 +364,23 @@ final class MainWindow: NSWindowController, NSWindowDelegate, NSTableViewDataSou
         addFolder.isHidden = !isEmpty
         addFiles.isHidden = !isEmpty
         for button in [addButton, addFolder, addFiles] { button?.isEnabled = !app.isImporting }
-        libraryTab.isLit = !app.browse.showsQueue
-        libraryTab.showsMarker = !app.browse.showsQueue
-        queueTab.isLit = app.browse.showsQueue
-        queueTab.showsMarker = app.browse.showsQueue
+        for (button, tab) in [(libraryTab, .library), (queueTab, .queue), (foldersTab, .folders)] as [(DotButton?, BrowseState.Tab)] {
+            button?.isLit = app.browse.tab == tab
+            button?.showsMarker = app.browse.tab == tab
+        }
+        back.isHidden = !app.browse.showsFolders
+        back.isEnabled = app.browse.folder != nil
+        back.title = openFolderTitle
+        back.setAccessibilityLabel(app.browse.folder == nil ? "Added folders" : "Back from \(openFolderTitle.dropFirst(2))")
+        playAllButton.isHidden = !app.browse.showsFolders || rowCount == 0
         for (sort, button) in sortButtons {
+            button.isHidden = app.browse.showsFolders
             button.isEnabled = !app.browse.showsQueue
             button.title = sort.rawValue.uppercased() + (sort == app.browse.sort && !app.browse.showsQueue ? " v" : "")
         }
         playButton.icon = player.isPlaying ? .pause : .play
         playButton.setAccessibilityLabel(player.isPlaying ? "Pause" : "Play")
-        playButton.isEnabled = player.queue.current != nil || !ids.isEmpty
+        playButton.isEnabled = player.queue.current != nil || rowCount > 0
         previousButton.isEnabled = player.track != nil
         nextButton.isEnabled = player.canGoNext
         shuffleButton.isLit = player.shuffle
@@ -352,7 +393,7 @@ final class MainWindow: NSWindowController, NSWindowDelegate, NSTableViewDataSou
         repeatButton.setAccessibilityValue(player.repeatMode.rawValue)
         volume.floatValue = player.volume
         volume.setAccessibilityValueDescription("\(Int(player.volume * 100)) percent")
-        status.title = app.statusText(shown: ids.count)
+        status.title = app.statusText(shown: ids.count, folders: folders.count)
         status.toolTip = app.failures.isEmpty ? nil : "Could not read:\n" + app.failures.prefix(30).joined(separator: "\n")
         table.enumerateAvailableRowViews { view, row in
             if let cell = view.view(atColumn: 0) as? TrackCell { self.configure(cell, row: row) }
@@ -403,7 +444,19 @@ final class MainWindow: NSWindowController, NSWindowDelegate, NSTableViewDataSou
         }
     }
 
-    func numberOfRows(in tableView: NSTableView) -> Int { ids.count }
+    private var rowCount: Int { folders.count + ids.count }
+
+    /// "< Music / Joji / Nectar", starting at the added folder.
+    private var openFolderTitle: String {
+        var names: [String] = [], folder = app.browse.folder
+        while let path = folder {
+            names.insert((path as NSString).lastPathComponent, at: 0)
+            folder = app.parent(of: path)
+        }
+        return names.isEmpty ? "ADDED FOLDERS" : "< " + names.joined(separator: " / ")
+    }
+
+    func numberOfRows(in tableView: NSTableView) -> Int { rowCount }
 
     func tableView(_ tableView: NSTableView, rowViewForRow row: Int) -> NSTableRowView? { TrackRow() }
 
@@ -449,23 +502,32 @@ final class MainWindow: NSWindowController, NSWindowDelegate, NSTableViewDataSou
     }
 
     private func configure(_ cell: TrackCell, row: Int) {
-        guard ids.indices.contains(row) else { return }
-        let id = ids[row], inQueue = app.browse.showsQueue
+        cell.needsDisplay = true
+        cell.folder = folders.indices.contains(row) ? folders[row] : nil
+        if let folder = cell.folder {
+            cell.track = nil
+            cell.location = app.browse.folder == nil ? ((folder.path as NSString).deletingLastPathComponent as NSString).abbreviatingWithTildeInPath : ""
+            cell.isCurrent = player.track?.path.hasPrefix(folder.path + "/") == true
+            cell.note = app.isOffline(folder.path) ? "folder offline" : nil
+            return
+        }
+        guard ids.indices.contains(row - folders.count) else { return }
+        let id = ids[row - folders.count], inQueue = app.browse.showsQueue
         cell.track = app.library.track(id)
         cell.isCurrent = inQueue ? row == player.queue.cursor : id == player.track?.id
         cell.isPlayed = inQueue && row < player.queue.cursor
         cell.note = player.errors[id] ?? cell.track.flatMap { app.isOffline($0.path) ? "folder offline" : nil }
-        cell.needsDisplay = true
     }
 
     func tableViewSelectionDidChange(_ notification: Notification) {
         guard !restoring else { return }
-        if app.browse.showsQueue { app.browse.selectedQueueRows = table.selectedRowIndexes } else { app.browse.selectedTracks = Set(selectedIDs) }
+        if app.browse.showsQueue { return app.browse.selectedQueueRows = table.selectedRowIndexes }
+        app.browse.selectedTracks = Set(songs(at: table.selectedRowIndexes))
+        if app.browse.showsFolders { app.browse.selectedFolders = Set(folders(at: table.selectedRowIndexes).map(\.path)) }
     }
 
     private func saveScroll() {
-        let y = scroll.contentView.bounds.minY
-        if app.browse.showsQueue { app.browse.queueScroll = y } else { app.browse.libraryScroll = y }
+        app.browse.scroll[app.browse.tab] = scroll.contentView.bounds.minY
     }
 
     /// Saves the scroll position first, so an import running in the background never moves the list.
@@ -476,17 +538,34 @@ final class MainWindow: NSWindowController, NSWindowDelegate, NSTableViewDataSou
 
     // MARK: Actions
 
-    private var selectedIDs: [Int64] { table.selectedRowIndexes.filter { $0 < ids.count }.map { ids[$0] } }
+    private func folders(at rows: IndexSet) -> [Folder] { rows.filter(folders.indices.contains).map { folders[$0] } }
+    private func songs(at rows: IndexSet) -> [Int64] { rows.map { $0 - folders.count }.filter(ids.indices.contains).map { ids[$0] } }
 
-    private func show(queue: Bool) {
-        guard app.browse.showsQueue != queue else { return }
+    private func show(_ tab: BrowseState.Tab) {
+        guard app.browse.tab != tab else { return }
         saveScroll()
-        app.browse.showsQueue = queue
+        app.browse.tab = tab
         reload()
     }
 
-    @objc func showLibrary() { show(queue: false) }
-    @objc func showQueue() { show(queue: true) }
+    /// Going back selects the folder that was open.
+    private func open(_ folder: String?, selecting selected: String? = nil) {
+        app.browse.folder = folder
+        app.browse.selectedFolders = selected.map { [$0] } ?? []
+        app.browse.selectedTracks = []
+        app.browse.scroll[.folders] = 0
+        reload()
+        if table.selectedRow >= 0 { table.scrollRowToVisible(table.selectedRow) }
+        window?.makeFirstResponder(table)
+    }
+
+    @objc private func goBack() {
+        if app.browse.showsFolders, let folder = app.browse.folder { open(app.parent(of: folder), selecting: folder) }
+    }
+
+    @objc func showLibrary() { show(.library) }
+    @objc func showQueue() { show(.queue) }
+    @objc func showFolders() { show(.folders) }
     @objc func nextTrack() { player.next() }
     @objc func previousTrack() { player.previous() }
     @objc func toggleShuffle() { player.shuffle.toggle() }
@@ -498,13 +577,25 @@ final class MainWindow: NSWindowController, NSWindowDelegate, NSTableViewDataSou
     @objc private func changeVolume() { player.volume = volume.floatValue }
     @objc private func playClicked() { if table.clickedRow >= 0 { play(row: table.clickedRow) } }
 
+    /// Opens a folder, or plays a song and the rest of the list.
     private func play(row: Int) {
-        if app.browse.showsQueue { player.jump(to: row) } else { player.play(ids, at: row) }
+        if folders.indices.contains(row) { return open(folders[row].path) }
+        if app.browse.showsQueue { player.jump(to: row) } else { player.play(ids, at: row - folders.count) }
+    }
+
+    @objc private func playOpenFolder() { playAll(app.songs(under: app.browse.folder)) }
+    /// Plays the folders that are clicked or selected.
+    @objc func playFolder() { playAll(folders(at: targetRows).flatMap { app.songs(under: $0.path) }) }
+
+    private func playAll(_ songs: [Int64]) {
+        if !songs.isEmpty { player.play(songs, at: player.shuffle ? Int.random(in: songs.indices) : 0) }
     }
 
     /// With nothing queued, Play starts what is on screen: the selection, or a random track when shuffling.
     @objc func togglePlay() {
         if player.queue.current != nil { return player.toggle() }
+        if !folders(at: table.selectedRowIndexes).isEmpty { return playFolder() }
+        if app.browse.showsFolders && table.selectedRow < 0 { return playOpenFolder() }
         guard !ids.isEmpty else { return }
         play(row: table.selectedRowIndexes.first ?? (player.shuffle ? Int.random(in: ids.indices) : 0))
     }
@@ -512,13 +603,13 @@ final class MainWindow: NSWindowController, NSWindowDelegate, NSTableViewDataSou
     @objc private func changeSort(_ sender: NSButton) {
         guard let sort = Sort(rawValue: sender.identifier?.rawValue ?? "") else { return }
         app.browse.sort = sort
-        app.browse.libraryScroll = 0
+        app.browse.scroll[.library] = 0
         UserDefaults.standard.set(sort.rawValue, forKey: "sort")
         reload()
     }
 
     @objc func focusSearch() {
-        show(queue: false)
+        show(.library)
         window?.makeFirstResponder(search)
     }
 
@@ -528,9 +619,9 @@ final class MainWindow: NSWindowController, NSWindowDelegate, NSTableViewDataSou
     }
 
     func controlTextDidChange(_ notification: Notification) {
-        app.browse.showsQueue = false
+        app.browse.tab = .library
         app.browse.query = search.stringValue
-        app.browse.libraryScroll = 0
+        app.browse.scroll[.library] = 0
         reload()
     }
 
@@ -556,6 +647,8 @@ final class MainWindow: NSWindowController, NSWindowDelegate, NSTableViewDataSou
         case " ": togglePlay()
         case "\r", "\u{3}": if table.selectedRow >= 0 { play(row: table.selectedRow) }
         case "\u{7F}": removeFromQueue()
+        case "\u{F702}" where app.browse.showsFolders: goBack()
+        case "\u{F703}" where app.browse.showsFolders: if folders.indices.contains(table.selectedRow) { play(row: table.selectedRow) }
         case PlayerDefaults.shuffleKey: toggleShuffle()
         case PlayerDefaults.repeatKey: cycleRepeat()
         case PlayerDefaults.searchKey: focusSearch()
@@ -568,7 +661,7 @@ final class MainWindow: NSWindowController, NSWindowDelegate, NSTableViewDataSou
 
     private func contextMenu() -> NSMenu {
         let menu = NSMenu()
-        for (title, action) in [("Play Next", #selector(playNext)), ("Add to Queue", #selector(addToQueue)),
+        for (title, action) in [("Play Folder", #selector(playFolder)), ("Play Next", #selector(playNext)), ("Add to Queue", #selector(addToQueue)),
                                 ("Remove from Queue", #selector(removeFromQueue)), ("Clear Upcoming", #selector(clearUpcoming)),
                                 ("Remove from Library…", #selector(removeFromLibrary))] {
             menu.addItem(withTitle: title, action: action, keyEquivalent: "").target = self
@@ -582,8 +675,14 @@ final class MainWindow: NSWindowController, NSWindowDelegate, NSTableViewDataSou
         return clicked >= 0 && !table.selectedRowIndexes.contains(clicked) ? [clicked] : table.selectedRowIndexes
     }
 
-    @objc func playNext() { player.playNext(targetRows.map { ids[$0] }) }
-    @objc func addToQueue() { player.addToQueue(targetRows.map { ids[$0] }) }
+    /// The target songs, with every song under a target folder.
+    private var targetSongs: [Int64] {
+        let rows = targetRows
+        return folders(at: rows).flatMap { app.songs(under: $0.path) } + songs(at: rows)
+    }
+
+    @objc func playNext() { player.playNext(targetSongs) }
+    @objc func addToQueue() { player.addToQueue(targetSongs) }
     @objc func removeFromQueue() {
         guard app.browse.showsQueue else { return }
         let rows = targetRows
@@ -592,7 +691,7 @@ final class MainWindow: NSWindowController, NSWindowDelegate, NSTableViewDataSou
         player.removeFromQueue(rows)
     }
     @objc func clearUpcoming() { player.clearUpcoming() }
-    @objc func removeFromLibrary() { app.removeSongs(targetRows.map { ids[$0] }) }
+    @objc func removeFromLibrary() { app.removeSongs(songs(at: targetRows)) }
 
     func validateMenuItem(_ item: NSMenuItem) -> Bool {
         // Command-arrows move the insertion point while typing.
@@ -600,10 +699,11 @@ final class MainWindow: NSWindowController, NSWindowDelegate, NSTableViewDataSou
         switch item.action {
         case #selector(nextTrack): return !typing && player.canGoNext
         case #selector(previousTrack): return !typing && player.track != nil
+        case #selector(playFolder): return !folders(at: targetRows).isEmpty
         case #selector(playNext), #selector(addToQueue): return !targetRows.isEmpty
         case #selector(removeFromQueue): return app.browse.showsQueue && targetRows.contains { $0 != player.queue.cursor }
         case #selector(clearUpcoming): return player.queue.hasNext
-        case #selector(removeFromLibrary): return !app.browse.showsQueue && !app.removable(targetRows.map { ids[$0] }).isEmpty
+        case #selector(removeFromLibrary): return !app.browse.showsQueue && !app.removable(songs(at: targetRows)).isEmpty
         case #selector(toggleShuffle): item.state = player.shuffle ? .on : .off
         case #selector(cycleRepeat):
             item.state = player.repeatMode == .off ? .off : .on
