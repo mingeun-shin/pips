@@ -3,6 +3,9 @@
 Pips is an offline macOS player for music files you already have. It draws its titles, icons and sliders as white dots on black.
 It reads your music files and never copies, moves, retags or deletes them.
 
+**Private by design.** Pips collects no data and never connects to the internet. It only looks in the folders and files you add,
+and it never changes your music. macOS may ask you to allow folder access again after an update.
+
 ## Download
 
 **[Download Pips.zip](https://github.com/mingeun-shin/pips/releases/latest/download/Pips.zip)**
