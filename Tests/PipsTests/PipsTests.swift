@@ -52,6 +52,22 @@ final class QueueTests: XCTestCase {
         }
     }
 
+    func testRemovingTracksMovesToTheNextOneLeft() {
+        for (gone, items, current) in [([1, 2], [3, 4, 5], 3), ([3], [1, 2, 4, 5], 4), ([3, 4, 5], [1, 2], 1), ([1, 2, 3, 4, 5], [], nil)] as [(Set<Int64>, [Int64], Int64?)] {
+            var queue = Queue()
+            queue.play([1, 2, 3, 4, 5], at: 2, shuffled: false)
+            queue.removeAll(gone)
+            XCTAssertEqual(queue.items, items)
+            XCTAssertEqual(queue.current, current)
+        }
+        var shuffled = Queue()
+        shuffled.play([1, 2, 3, 4, 5], at: 2, shuffled: true)
+        shuffled.removeAll([1, 5])
+        shuffled.setShuffled(false)
+        XCTAssertEqual(shuffled.items, [2, 3, 4])
+        XCTAssertEqual(shuffled.current, 3)
+    }
+
     func testRepeatsRemoveAndClear() {
         var queue = Queue()
         queue.play([5, 5, 6, 5], at: 2, shuffled: false)
@@ -326,6 +342,55 @@ final class PlayerTests: TemporaryLibraryTest {
             try library.savePlayback(bad)
             XCTAssertNil(Player(library: library).track, bad)
         }
+    }
+
+    func testRemovingAFolderForgetsItsSongsButKeepsTheFiles() async throws {
+        _ = NSApplication.shared
+        let other = folder.appending(path: "music2").path  // shares the start of its name with "music"
+        try FileManager.default.createDirectory(atPath: other, withIntermediateDirectories: true)
+        let a = try makeWAV("a.wav", seconds: 20), b = try makeWAV("sub/b.wav", seconds: 20)
+        try FileManager.default.copyItem(atPath: a, toPath: other + "/keep.wav")
+        let app = try AppController(libraryPath: library.path)
+        app.showWindow()
+        app.add([music, other])
+        try await wait("scan") { !app.isImporting }
+        app.player.volume = 0; app.player.shuffle = false; app.player.repeatMode = .off
+        let ids = try app.library.ids(matching: "", sort: .title)
+        app.player.play(ids, at: 0)
+        try await wait("audio") { app.player.elapsed > 0.1 }
+        app.browse.selectedTracks = Set(ids)
+        try app.player.save()
+        XCTAssertEqual(try app.library.ids(matching: "b", sort: .title), [ids[1]])
+        let menu = try XCTUnwrap(app.mainMenu().item(withTitle: "File")?.submenu?.item(withTitle: "Remove Folder")?.submenu)
+        menu.delegate?.menuNeedsUpdate?(menu)
+        XCTAssertEqual(menu.items.map { $0.representedObject as? String }, [music, other])
+
+        app.remove(folder: music)
+        XCTAssertEqual(try app.library.sources(), [other])
+        XCTAssertEqual(app.visibleTracks(), [ids[2]])
+        XCTAssertEqual(app.browse.selectedTracks, [ids[2]])
+        XCTAssertEqual(try app.library.ids(matching: "b", sort: .title), [], "search forgets them too")
+        XCTAssertFalse(app.player.isPlaying)
+        XCTAssertEqual(app.player.queue.items, [ids[2]])
+        XCTAssertEqual(app.player.track?.title, "keep")
+        XCTAssertEqual(Player(library: app.library).queue.items, [ids[2]], "the saved queue forgets them")
+        XCTAssertTrue([a, b].allSatisfy(FileManager.default.fileExists))
+        app.player.toggle()
+        try await wait("the song that is left plays") { app.player.elapsed > 0.1 }
+
+        // Removing a folder that is not playing must not interrupt the music.
+        app.add([music])
+        try await wait("second scan") { !app.isImporting }
+        XCTAssertEqual(app.visibleTracks().count, 3)
+        app.remove(folder: music)
+        XCTAssertTrue(app.player.isPlaying)
+        XCTAssertGreaterThan(app.player.elapsed, 0.1)
+        app.remove(folder: other)
+        XCTAssertNil(app.player.track)
+        XCTAssertNil(app.player.queue.current)
+        XCTAssertTrue(app.libraryIsEmpty)
+        app.window?.window?.close()
+        try await wait("window release") { app.window == nil }
     }
 
     func testAddButtonsAreOffDuringAScan() async throws {

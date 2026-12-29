@@ -91,6 +91,15 @@ struct Queue: Codable {
         }
     }
 
+    /// Drops these tracks everywhere, even the current one. The cursor then moves to the next track left, or back to the start.
+    mutating func removeAll(_ ids: Set<Int64>) {
+        let kept = items.indices.filter { !ids.contains(items[$0]) }
+        let next = kept.firstIndex { $0 >= cursor } ?? 0
+        items = kept.map { items[$0] }
+        order = items.isEmpty ? nil : order.map { old in kept.map { old[$0] } }
+        cursor = next
+    }
+
     mutating func clearUpcoming() {
         guard hasNext else { return }
         items.removeSubrange((cursor + 1)...)

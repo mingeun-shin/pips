@@ -192,6 +192,18 @@ final class Library {
         }
     }
 
+    /// Forgets a folder and its tracks, and returns their IDs. SQLite may give those IDs to new tracks, so callers must drop them.
+    func removeSource(_ folder: String) throws -> Set<Int64> {
+        var ids = Set<Int64>()
+        try db.transaction {
+            try db.run("SELECT id FROM tracks WHERE path >= ?||'/' AND path < ?||'0'", [folder, folder]) { ids.insert($0.int(0)) }
+            try db.run("DELETE FROM tracks WHERE path >= ?||'/' AND path < ?||'0'", [folder, folder])
+            try db.run("DELETE FROM sources WHERE path=?", [folder])
+        }
+        invalidate()
+        return ids
+    }
+
     /// Points a moved folder at its new location, keeping track IDs.
     func relink(_ old: String, to new: String) throws {
         try db.transaction {

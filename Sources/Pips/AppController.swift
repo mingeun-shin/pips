@@ -1,7 +1,7 @@
 import AppKit
 
 @MainActor
-final class AppController: NSObject, NSApplicationDelegate, NSMenuItemValidation {
+final class AppController: NSObject, NSApplicationDelegate, NSMenuItemValidation, NSMenuDelegate {
     let library: Library
     let player: Player
     var browse = BrowseState()
@@ -115,6 +115,42 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuItemValidation
         }
     }
 
+    /// Fills the Remove Folder menu each time it opens.
+    func menuNeedsUpdate(_ menu: NSMenu) {
+        menu.removeAllItems()
+        for folder in (try? library.sources()) ?? [] {
+            let item = menu.addItem(withTitle: (folder as NSString).abbreviatingWithTildeInPath, action: #selector(confirmRemoval), keyEquivalent: "")
+            item.representedObject = folder
+        }
+        if menu.items.isEmpty { menu.addItem(withTitle: "No Folders Added", action: nil, keyEquivalent: "") }
+    }
+
+    @objc private func confirmRemoval(_ item: NSMenuItem) {
+        guard let folder = item.representedObject as? String else { return }
+        let alert = NSAlert()
+        alert.messageText = "Remove “\((folder as NSString).lastPathComponent)” from Pips?"
+        alert.informativeText = "Its songs leave the library and the queue. The files in \((folder as NSString).abbreviatingWithTildeInPath) stay where they are."
+        alert.addButton(withTitle: "Remove")
+        alert.addButton(withTitle: "Cancel")
+        if alert.runModal() == .alertFirstButtonReturn { remove(folder: folder) }
+    }
+
+    func remove(folder: String) {
+        guard !isImporting else { return }
+        do {
+            let ids = try library.removeSource(folder)
+            offline.removeAll { $0 == folder }
+            failures = []
+            message = "removed \((folder as NSString).lastPathComponent) / files not touched"
+            browse.selectedTracks.subtract(ids)
+            browse.selectedQueueRows = []
+            player.forget(ids)
+            window?.libraryChanged()
+            // Replaces the queue saved at the last quit, which may still hold the removed IDs.
+            try player.save()
+        } catch { report(error) }
+    }
+
     private func startImport(_ paths: [String]) {
         guard importTask == nil else { return }
         importProgress = .init()
@@ -182,7 +218,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuItemValidation
 
     func validateMenuItem(_ item: NSMenuItem) -> Bool {
         switch item.action {
-        case #selector(addFolder), #selector(addFiles), #selector(rescan): return importTask == nil
+        case #selector(addFolder), #selector(addFiles), #selector(rescan), #selector(confirmRemoval): return importTask == nil
         case #selector(locate): return importTask == nil && !offline.isEmpty
         case #selector(volumeUp), #selector(volumeDown): return !(window?.window?.firstResponder is NSTextView)
         default: return true
@@ -191,7 +227,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuItemValidation
 
     // MARK: Menu bar
 
-    private func mainMenu() -> NSMenu {
+    func mainMenu() -> NSMenu {
         let bar = NSMenu()
         func menu(_ title: String, _ items: [(String, Selector, String)?]) {
             let menu = NSMenu(title: title)
@@ -207,6 +243,10 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuItemValidation
         menu("File", [("Add Folder…", #selector(addFolder), "o"), ("Add Files…", #selector(addFiles), "O"), nil,
                       ("Rescan", #selector(rescan), "r"), ("Locate Offline Folder…", #selector(locate), ""), nil,
                       ("Close Window", #selector(NSWindow.performClose(_:)), "w")])
+        let folders = NSMenu(title: "Remove Folder")
+        folders.delegate = self
+        let file = bar.items.last!.submenu!
+        file.insertItem(withTitle: "Remove Folder", action: nil, keyEquivalent: "", at: file.indexOfItem(withTitle: "Locate Offline Folder…") + 1).submenu = folders
         menu("Edit", [("Undo", Selector(("undo:")), "z"), ("Redo", Selector(("redo:")), "Z"), nil, ("Cut", #selector(NSText.cut(_:)), "x"),
                       ("Copy", #selector(NSText.copy(_:)), "c"), ("Paste", #selector(NSText.paste(_:)), "v"),
                       ("Select All", #selector(NSText.selectAll(_:)), "a"), nil, ("Find", #selector(MainWindow.focusSearch), "f")])

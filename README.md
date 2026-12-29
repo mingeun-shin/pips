@@ -65,6 +65,8 @@ each run of characters as one word. Search for it from its first character.
 
 Colors, fonts, row height and the single-key shortcuts are in `Sources/Pips/PlayerDefaults.swift`. Edit the file, then run `./build.sh`.
 
+To remove a folder from the library, choose it under File > Remove Folder. Its songs also leave the queue. Your music files are not touched.
+
 Pips stores its library in `~/Library/Application Support/Pips`. Set `PIPS_DATA` to use a different folder.
 
 ## Measurements

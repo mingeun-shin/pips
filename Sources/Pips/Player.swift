@@ -173,6 +173,20 @@ final class Player {
     func removeFromQueue(_ rows: IndexSet) { queue.remove(rows); queueEdited() }
     func clearUpcoming() { queue.clearUpcoming(); queueEdited() }
 
+    /// For tracks that left the library. If one of them is current, playback stops and the next track left waits, paused.
+    func forget(_ ids: Set<Int64>) {
+        let losesCurrent = queue.current.map(ids.contains) ?? false
+        queue.removeAll(ids)
+        errors = errors.filter { !ids.contains($0.key) }
+        if losesCurrent {
+            unload()
+            reachedEnd = false
+            isPlaying = false
+            track = queue.current.flatMap(library.track)
+        }
+        queueEdited()
+    }
+
     private func queueEdited() {
         queue.setShuffled(shuffle)
         prepareNext()
@@ -184,15 +198,10 @@ final class Player {
     private func load(at start: Double = 0, afterFailure: Bool = false) {
         guard let id = queue.current else { return }
         if !afterFailure { failuresInARow = 0 }
-        startAt = 0
-        detach()
-        item = nil
-        upcoming = nil
-        av.removeAllItems()
+        unload()
         reachedEnd = false
         isPlaying = true
         track = library.track(id)
-        quality = nil
         guard let track, FileManager.default.fileExists(atPath: track.path) else {
             return fail("file not found")
         }
@@ -202,6 +211,15 @@ final class Player {
         if start > 0 { seek(to: start) }
         av.play()
         changed()
+    }
+
+    private func unload() {
+        startAt = 0
+        detach()
+        item = nil
+        upcoming = nil
+        quality = nil
+        av.removeAllItems()
     }
 
     private func started(_ item: AVPlayerItem) {
@@ -298,7 +316,11 @@ final class Player {
 
     private func publishNowPlaying() {
         let center = MPNowPlayingInfoCenter.default()
-        guard let track else { return }
+        guard let track else {
+            center.nowPlayingInfo = nil
+            center.playbackState = .stopped
+            return
+        }
         center.nowPlayingInfo = [
             MPMediaItemPropertyTitle: track.title,
             MPMediaItemPropertyArtist: track.artist,
