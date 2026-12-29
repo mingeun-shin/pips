@@ -16,10 +16,19 @@ struct BrowseState {
         var scroll: CGFloat = 0
     }
     var place: Place {
-        get { places[folder ?? ""] ?? Place() }
-        set { places[folder ?? ""] = newValue }
+        get { places[placeKey] ?? Place() }
+        set { places[placeKey] = newValue }
     }
+    /// Search results keep their own place, so clearing the search returns to the folder as it was.
+    private var placeKey: String { searchesFolder ? "search" : folder ?? "" }
     var query = ""
+    /// Searches the open folder. Kept apart from the Library search.
+    var folderQuery = ""
+    var searchesFolder: Bool { showsFolders && Library.match(folderQuery) != nil }
+    var searchText: String {
+        get { showsFolders ? folderQuery : query }
+        set { if showsFolders { folderQuery = newValue } else { query = newValue } }
+    }
     var sort = Sort(rawValue: UserDefaults.standard.string(forKey: "sort") ?? "") ?? .artist
     var selectedTracks: Set<Int64> = []
     var selectedQueueRows = IndexSet()
@@ -216,7 +225,6 @@ final class MainWindow: NSWindowController, NSWindowDelegate, NSTableViewDataSou
         window.onMouseDown = { [weak self] in self?.leaveSearch(clicking: $0) }
         window.center()
         window.setFrameAutosaveName("main")
-        search.stringValue = app.browse.query
         reload()
         window.makeFirstResponder(table)
     }
@@ -268,7 +276,6 @@ final class MainWindow: NSWindowController, NSWindowDelegate, NSTableViewDataSou
 
         search.font = PlayerDefaults.font
         search.textColor = PlayerDefaults.bright
-        search.placeholderAttributedString = NSAttributedString(string: "> search", attributes: [.font: PlayerDefaults.font, .foregroundColor: PlayerDefaults.dim])
         search.isBordered = false
         search.drawsBackground = false
         search.focusRingType = .none
@@ -357,6 +364,9 @@ final class MainWindow: NSWindowController, NSWindowDelegate, NSTableViewDataSou
         case .folders: (folders, ids) = app.openFolder()
         }
         if ids != old { draggedRows = [] }
+        if search.stringValue != app.browse.searchText { search.stringValue = app.browse.searchText }
+        let folder = app.browse.showsFolders ? app.browse.folder.map { " " + ($0 as NSString).lastPathComponent } : nil
+        search.placeholderAttributedString = NSAttributedString(string: "> search" + (folder ?? ""), attributes: [.font: PlayerDefaults.font, .foregroundColor: PlayerDefaults.dim])
         table.reloadData()
         let place = app.browse.place, songs = app.browse.showsFolders ? place.songs : app.browse.selectedTracks
         let rows = app.browse.showsQueue ? app.browse.selectedQueueRows.filteredIndexSet { $0 < ids.count }
@@ -380,7 +390,7 @@ final class MainWindow: NSWindowController, NSWindowDelegate, NSTableViewDataSou
             button?.showsMarker = app.browse.tab == tab
         }
         back.isHidden = !app.browse.showsFolders
-        back.isEnabled = app.browse.folder != nil
+        back.isEnabled = app.browse.folder != nil || app.browse.searchesFolder
         back.title = openFolderTitle
         back.setAccessibilityLabel(app.browse.folder == nil ? "Added folders" : "Back from \(openFolderTitle.dropFirst(2))")
         playAllButton.isHidden = !app.browse.showsFolders || rowCount == 0
@@ -566,6 +576,7 @@ final class MainWindow: NSWindowController, NSWindowDelegate, NSTableViewDataSou
     private func open(_ folder: String?, selecting selected: String? = nil) {
         saveScroll()
         app.browse.folder = folder
+        app.browse.folderQuery = ""
         if let selected {
             app.browse.place.folders = [selected]
             app.browse.place.songs = []
@@ -581,7 +592,9 @@ final class MainWindow: NSWindowController, NSWindowDelegate, NSTableViewDataSou
         if table.selectedRow < 0 && rowCount > 0 { table.selectRowIndexes([0], byExtendingSelection: false) }
     }
 
+    /// Leaves the search results first, then the folder.
     @objc private func goBack() {
+        if app.browse.searchesFolder { return open(app.browse.folder) }
         if app.browse.showsFolders, let folder = app.browse.folder { open(app.parent(of: folder), selecting: folder) }
     }
 
@@ -608,7 +621,8 @@ final class MainWindow: NSWindowController, NSWindowDelegate, NSTableViewDataSou
         if app.browse.showsQueue { player.jump(to: row) } else { player.play(ids, at: row - folders.count) }
     }
 
-    @objc private func playOpenFolder() { playAll(app.songs(under: app.browse.folder)) }
+    /// Plays the songs found while searching, or else the whole folder.
+    @objc private func playOpenFolder() { playAll(app.browse.searchesFolder ? ids : app.songs(under: app.browse.folder)) }
     /// Plays the folders that are clicked or selected.
     @objc func playFolder() { playAll(folders(at: targetRows).flatMap { app.songs(under: $0.path) }) }
 
@@ -634,7 +648,7 @@ final class MainWindow: NSWindowController, NSWindowDelegate, NSTableViewDataSou
     }
 
     @objc func focusSearch() {
-        show(.library)
+        if app.browse.showsQueue { show(.library) }
         window?.makeFirstResponder(search)
     }
 
@@ -643,19 +657,23 @@ final class MainWindow: NSWindowController, NSWindowDelegate, NSTableViewDataSou
         window?.makeFirstResponder(table)
     }
 
-    func controlTextDidChange(_ notification: Notification) {
-        app.browse.tab = .library
-        app.browse.query = search.stringValue
-        app.browse.scroll[.library] = 0
+    /// Up Next has no search of its own, so typing there searches the Library.
+    private func setSearch(_ text: String) {
+        saveScroll()
+        if app.browse.showsQueue { app.browse.tab = .library }
+        app.browse.searchText = text
+        if app.browse.searchesFolder { app.browse.place.scroll = 0 } else if !app.browse.showsFolders { app.browse.scroll[.library] = 0 }
         reload()
+    }
+
+    func controlTextDidChange(_ notification: Notification) {
+        setSearch(search.stringValue)
     }
 
     func control(_ control: NSControl, textView: NSTextView, doCommandBy selector: Selector) -> Bool {
         switch selector {
         case #selector(cancelOperation):
-            search.stringValue = ""
-            app.browse.query = ""
-            reload()
+            setSearch("")
         case #selector(insertNewline), #selector(moveDown):
             if !ids.isEmpty && table.selectedRow < 0 { table.selectRowIndexes([0], byExtendingSelection: false) }
         default: return false

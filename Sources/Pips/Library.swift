@@ -149,13 +149,17 @@ final class Library {
             try db.run("SELECT id FROM tracks ORDER BY \(sort.columns)") { self.sorted.append($0.int(0)) }
             sortedBy = sort
         }
-        let terms = query.split(whereSeparator: \.isWhitespace).filter { $0.contains { $0.isLetter || $0.isNumber } }
-        guard !terms.isEmpty else { return sorted }
-        let match = terms.map { "\"\($0.replacingOccurrences(of: "\"", with: "\"\""))\"*" }.joined(separator: " ")
+        guard let match = Self.match(query) else { return sorted }
         var hits = Set<Int64>()
         try db.run("SELECT rowid FROM search WHERE search MATCH ?", [match]) { hits.insert($0.int(0)) }
         // Filtering the sorted list is about 4x faster than having SQLite sort the matches.
         return hits.isEmpty ? [] : sorted.filter(hits.contains)
+    }
+
+    /// The query in SQLite's search syntax, or nil if it has nothing to look for.
+    static func match(_ query: String) -> String? {
+        let terms = query.split(whereSeparator: \.isWhitespace).filter { $0.contains { $0.isLetter || $0.isNumber } }
+        return terms.isEmpty ? nil : terms.map { "\"\($0.replacingOccurrences(of: "\"", with: "\"\""))\"*" }.joined(separator: " ")
     }
 
     /// The folders directly inside a folder that hold songs at any depth, in Finder's order. nil gives the added folders.
@@ -175,16 +179,17 @@ final class Library {
     }
 
     /// Songs in Finder's order, subfolders first to match the list on screen. nil gives the added folders, then songs added one by one.
-    func songs(in folder: String?, includingSubfolders: Bool) throws -> [Int64] {
+    func songs(in folder: String?, includingSubfolders: Bool, matching query: String = "") throws -> [Int64] {
+        let match = Self.match(query), filter = match == nil ? "" : " AND id IN (SELECT rowid FROM search WHERE search MATCH ?)"
         guard let folder else {
-            let inFolders = includingSubfolders ? try folders(in: nil).flatMap { try songs(in: $0.path, includingSubfolders: true) } : []
+            let inFolders = includingSubfolders ? try folders(in: nil).flatMap { try songs(in: $0.path, includingSubfolders: true, matching: query) } : []
             var loose: [(id: Int64, name: [String])] = []
-            try db.run("SELECT id,path FROM tracks WHERE \(Self.isLoose)") { loose.append(($0.int(0), [($0.string(1) as NSString).lastPathComponent])) }
+            try db.run("SELECT id,path FROM tracks WHERE \(Self.isLoose)\(filter)", match.map { [$0] } ?? []) { loose.append(($0.int(0), [($0.string(1) as NSString).lastPathComponent])) }
             return inFolders + loose.sorted { Self.comesBefore($0.name, $1.name) }.map(\.id)
         }
         var found: [(id: Int64, parts: [String])] = []
-        try db.run("SELECT id, substr(path,length(?1)+2) AS rest FROM tracks WHERE path >= ?1||'/' AND path < ?1||'0' AND (?2 OR instr(rest,'/')=0)",
-                   [folder, includingSubfolders ? 1 : 0]) { found.append(($0.int(0), $0.string(1).split(separator: "/").map(String.init))) }
+        try db.run("SELECT id, substr(path,length(?1)+2) AS rest FROM tracks WHERE path >= ?1||'/' AND path < ?1||'0' AND (?2 OR instr(rest,'/')=0)\(filter)",
+                   [folder, includingSubfolders ? 1 : 0] + (match.map { [$0] } ?? [])) { found.append(($0.int(0), $0.string(1).split(separator: "/").map(String.init))) }
         return found.sorted { Self.comesBefore($0.parts, $1.parts) }.map(\.id)
     }
 

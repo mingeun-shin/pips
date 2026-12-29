@@ -894,6 +894,87 @@ final class PlayerTests: TemporaryLibraryTest {
         try await wait("window release") { app.window == nil }
     }
 
+    func testSearchInTheFoldersTabStaysInTheOpenFolder() async throws {
+        _ = NSApplication.shared
+        for name in ["Gym/Deep", "Chill"] { try FileManager.default.createDirectory(atPath: music + "/" + name, withIntermediateDirectories: true) }
+        for name in ["Gym/10 run.wav", "Gym/2 run.wav", "Gym/walk.wav", "Gym/Deep/run.wav", "Chill/run.wav"] { try makeWAV(name) }
+        let outside = folder.appending(path: "run loose.wav").path
+        try FileManager.default.copyItem(atPath: music + "/Chill/run.wav", toPath: outside)
+        let app = try AppController(libraryPath: library.path)
+        app.player.volume = 0; app.player.shuffle = false; app.player.repeatMode = .off
+        app.add([music, outside])
+        try await wait("scan") { !app.isImporting }
+        app.showWindow()
+        let window = try XCTUnwrap(app.window), content = try XCTUnwrap(window.window?.contentView)
+        let table = try XCTUnwrap(content.subviews.compactMap { $0 as? NSScrollView }.first?.documentView as? NSTableView)
+        let search = try XCTUnwrap(content.subviews.compactMap { $0 as? NSTextField }.first)
+        let playAll = try XCTUnwrap(content.subviews.compactMap { $0 as? NSButton }.first { $0.title == "PLAY ALL" })
+        func path(_ id: Int64) -> String { app.library.track(id)!.path.replacingOccurrences(of: music + "/", with: "") }
+        func rows() -> [String] {
+            (0..<table.numberOfRows).map { row in
+                let cell = window.tableView(table, viewFor: nil, row: row) as! TrackCell
+                return cell.folder.map { $0.name + "/" } ?? path(cell.track!.id)
+            }
+        }
+        func type(_ text: String) {
+            search.stringValue = text
+            window.controlTextDidChange(Notification(name: NSControl.textDidChangeNotification))
+        }
+        func press(_ key: String) throws {
+            table.keyDown(with: try XCTUnwrap(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [.function, .numericPad], timestamp: 0,
+                windowNumber: 0, context: nil, characters: key, charactersIgnoringModifiers: key, isARepeat: false, keyCode: 0)))
+        }
+        type("walk")
+        XCTAssertEqual(rows(), ["Gym/walk.wav"], "Library searches everything")
+
+        window.showFolders()
+        XCTAssertEqual(search.stringValue, "", "each tab keeps its own search")
+        window.focusSearch()
+        XCTAssertTrue(app.browse.showsFolders)
+        type("run")
+        XCTAssertEqual(rows(), ["Chill/run.wav", "Gym/Deep/run.wav", "Gym/2 run.wav", "Gym/10 run.wav", outside], "the top level covers every folder")
+        type("")
+        window.window?.makeFirstResponder(table)
+        table.selectRowIndexes([0], byExtendingSelection: false)
+        try press("\u{F703}")
+        table.selectRowIndexes([1], byExtendingSelection: false)
+        try press("\u{F703}")
+        XCTAssertEqual(rows(), ["Deep/", "Gym/2 run.wav", "Gym/10 run.wav", "Gym/walk.wav"])
+        XCTAssertEqual(search.placeholderAttributedString?.string, "> search Gym")
+        table.selectRowIndexes([3], byExtendingSelection: false)
+
+        type("  ")
+        XCTAssertEqual(table.numberOfRows, 4, "nothing to look for yet")
+        type("RU")
+        XCTAssertEqual(rows(), ["Gym/Deep/run.wav", "Gym/2 run.wav", "Gym/10 run.wav"])
+        playAll.performClick(nil)
+        XCTAssertEqual(app.player.queue.items.map(path), ["Gym/Deep/run.wav", "Gym/2 run.wav", "Gym/10 run.wav"], "only the songs found")
+        app.player.pause()
+
+        window.showLibrary()
+        XCTAssertEqual(search.stringValue, "walk")
+        XCTAssertEqual(rows(), ["Gym/walk.wav"])
+        window.showFolders()
+        XCTAssertEqual(table.numberOfRows, 3, "still there")
+        try press("\u{F702}")
+        XCTAssertEqual(search.stringValue, "")
+        XCTAssertEqual(app.browse.folder, music + "/Gym", "going back leaves the search first")
+        XCTAssertEqual(table.selectedRowIndexes, [3], "and returns to the same row")
+        type("run")
+        XCTAssertTrue(window.control(search, textView: NSTextView(), doCommandBy: #selector(NSResponder.cancelOperation(_:))))
+        XCTAssertEqual(table.numberOfRows, 4, "Escape clears it too")
+
+        type("run")
+        app.remove(folder: music)
+        XCTAssertEqual(search.stringValue, "", "a removed folder takes its search with it")
+        XCTAssertEqual(rows(), [outside])
+        window.showQueue()
+        type("loose")
+        XCTAssertEqual(app.browse.tab, .library)
+        window.window?.close()
+        try await wait("window release") { app.window == nil }
+    }
+
     /// When the track started, on the system clock, worked out from its position partway through.
     private func startTime(of player: Player) -> Double {
         while true {

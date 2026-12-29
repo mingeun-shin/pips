@@ -65,10 +65,14 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuItemValidation
         }
     }
 
-    /// What the Folders tab shows. Goes back to the top if the open folder is no longer in the library.
+    /// What the Folders tab shows: the open folder, or the songs found in it and its subfolders. Goes back to the top if the open folder is no longer in the library.
     func openFolder() -> (folders: [Folder], songs: [Int64]) {
         do {
-            if let folder = browse.folder, try !library.sources().contains(where: { folder == $0 || folder.hasPrefix($0 + "/") }) { browse.folder = nil }
+            if let folder = browse.folder, try !library.sources().contains(where: { folder == $0 || folder.hasPrefix($0 + "/") }) {
+                browse.folder = nil
+                browse.folderQuery = ""
+            }
+            if browse.searchesFolder { return ([], try library.songs(in: browse.folder, includingSubfolders: true, matching: browse.folderQuery)) }
             return (try library.folders(in: browse.folder), try library.songs(in: browse.folder, includingSubfolders: false))
         } catch {
             message = error.localizedDescription

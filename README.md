@@ -92,6 +92,9 @@ Songs that you added one by one are listed under your added folders.
 
 ## Search
 
+In the Library, search covers every song. In the Folders tab, it covers only the open folder and its subfolders. Each tab keeps its own search.
+Press ← or Escape to leave the results.
+
 Search matches the start of words in the title, artist and album. Japanese and Chinese text has no spaces, so Pips treats
 each run of characters as one word. Search for it from its first character.
 
