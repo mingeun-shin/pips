@@ -80,8 +80,8 @@ Each app was open with nothing playing. Each number is the median of three launc
 
 | | Pips | Apple Music 1.7 | Spotify 1.3.14 |
 | --- | ---: | ---: | ---: |
-| Memory | 27 MB | 102 MB | 863 MB |
-| App size | 476 KB | 65 MB | 438 MB |
+| Memory | 22 MB | 102 MB | 863 MB |
+| App size | 776 KB | 65 MB | 438 MB |
 
 Spotify also streams music, which Pips does not do. I did not measure the other apps during playback.
 
@@ -89,12 +89,12 @@ Spotify also streams music, which Pips does not do. I did not measure the other 
 
 | Measure | Result | Method |
 | --- | ---: | --- |
-| Memory while playing, window open | 33 MB | median of 3 runs, 108 MP3s |
-| Memory while playing, window closed | 28 MB | median of 3 runs, 108 MP3s |
-| Memory while playing, 100,000 tracks, window open | 30 MB | 1 run, synthetic library |
-| Search across 100,000 tracks | 20 ms | 95th percentile of 100 queries, synthetic library |
-| Launch to window | 0.5 s | median of 5 runs, slowest 1.4 s |
-| Import of 108 MP3s | 0.2 s | median of 5 runs, slowest 0.4 s |
-| CPU while playing, window closed | 1.24% of one core | 1 run of 25 seconds |
+| Memory while playing, window open | 39 MB | median of 3 runs, 108 MP3s |
+| Memory while playing, window closed | 32 MB | median of 3 runs, 108 MP3s |
+| Memory while playing, 100,000 tracks, window open | 39 MB | 2 runs, synthetic library |
+| Search across 100,000 tracks | 23 ms | 95th percentile of 100 queries, synthetic library |
+| Launch to window | 0.6 s | median of 5 runs, slowest 0.6 s |
+| Import of 108 MP3s | 0.2 s | median of 5 runs, slowest 0.8 s |
+| CPU while playing, window closed | 1.1% of one core | median of 3 runs of 25 seconds |
 
-A bare AVPlayer used 1.28% of one core on the same MP3. I have not measured battery use or sessions longer than a minute.
+The playback numbers come from a small test program that runs the same code as the app. A bare AVPlayer used 0.97% of one core on the same MP3. I have not measured battery use or sessions longer than a minute.
