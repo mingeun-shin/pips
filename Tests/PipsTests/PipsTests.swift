@@ -691,6 +691,65 @@ final class PlayerTests: TemporaryLibraryTest {
         try await wait("window release") { app.window == nil }
     }
 
+    func testWaveformFollowsLoudnessAndClicksLandWhereTheyPoint() async throws {
+        _ = NSApplication.shared
+        // 20 seconds: silence, then quiet, then loud, then half as loud.
+        let path = try makeWAV("a.wav", seconds: 20), url = URL(fileURLWithPath: path)
+        var data = try Data(contentsOf: url)
+        for i in 0..<160_000 {
+            let sample = Int16([0, 2000, 20000, 10000][i / 40_000] * (i % 20 < 10 ? 1 : -1))
+            withUnsafeBytes(of: sample.littleEndian) { data.replaceSubrange(44 + i * 2..<46 + i * 2, with: $0) }
+        }
+        try data.write(to: url)
+        let levels = Waveform.read(path)
+        XCTAssertEqual(levels.count, Waveform.count)
+        for (i, level) in [(50, 0), (150, 0.1), (250, 1), (350, 0.5)] as [(Int, Float)] { XCTAssertEqual(levels[i], level, accuracy: 0.01) }
+        let broken = music + "/broken.mp3"
+        try Data("garbage".utf8).write(to: URL(fileURLWithPath: broken))
+        XCTAssertEqual(Waveform.read(broken), [])
+
+        try await scan([path])
+        let app = try AppController(libraryPath: library.path)
+        app.player.volume = 0; app.player.shuffle = false; app.player.repeatMode = .off
+        app.showWindow()
+        let window = try XCTUnwrap(app.window?.window), content = try XCTUnwrap(window.contentView)
+        content.layoutSubtreeIfNeeded()
+        let slider = try XCTUnwrap(content.subviews.compactMap { $0 as? NSSlider }.first { $0.accessibilityLabel() == "Position" })
+        let cell = try XCTUnwrap(slider.cell as? DotSliderCell)
+        app.player.play(try all().map(\.id), at: 0)
+        try await wait("waveform") { cell.levels == levels }
+        app.player.pause()
+        let picture = try XCTUnwrap(slider.bitmapImageRepForCachingDisplay(in: slider.bounds))
+        slider.cacheDisplay(in: slider.bounds, to: picture)
+        func isLit(_ x: Double, fromTop y: Double) -> Bool {
+            let scale = Double(picture.pixelsWide) / slider.bounds.width
+            return (picture.colorAt(x: Int((x * 4 + 1.6) * scale), y: Int(y * scale))?.brightnessComponent ?? 0) > 0.15
+        }
+        let height = slider.bounds.height
+        XCTAssertTrue(isLit(10, fromTop: height - 2.4), "silence is one dot at the bottom")
+        XCTAssertFalse(isLit(10, fromTop: 1.6))
+        XCTAssertTrue(isLit((slider.bounds.width / 4 * 0.62).rounded(), fromTop: 1.6), "the loudest part reaches the top")
+        for (number, fraction) in [0.01, 0.25, 0.75, 0.97].enumerated() {
+            let point = slider.convert(NSPoint(x: slider.bounds.width * fraction, y: slider.bounds.midY), to: nil)
+            func event(_ type: NSEvent.EventType) throws -> NSEvent {
+                try XCTUnwrap(NSEvent.mouseEvent(with: type, location: point, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                                                 windowNumber: window.windowNumber, context: nil, eventNumber: number + 1, clickCount: 1, pressure: 1))
+            }
+            // The slider ignores a mouse-up that comes at the same moment as the mouse-down.
+            let up = Timer(timeInterval: 0.05, repeats: false) { _ in MainActor.assumeIsolated { if let up = try? event(.leftMouseUp) { window.postEvent(up, atStart: false) } } }
+            RunLoop.main.add(up, forMode: .common)
+            RunLoop.main.add(up, forMode: .eventTracking)
+            window.postEvent(try event(.leftMouseDown), atStart: false)
+            // Nothing else delivers events here, because the test never calls NSApplication.run().
+            let end = Date(timeIntervalSinceNow: 0.3)
+            while let event = NSApp.nextEvent(matching: .any, until: end, inMode: .default, dequeue: true) { NSApp.sendEvent(event) }
+// The column under the pointer is half a percent of the song.
+            try await wait("a click at \(fraction) lands there") { abs(app.player.elapsed / 20 - fraction) < 0.005 }
+        }
+        window.close()
+        try await wait("window release") { app.window == nil }
+    }
+
     /// When the track started, on the system clock, worked out from its position partway through.
     private func startTime(of player: Player) -> Double {
         while true {

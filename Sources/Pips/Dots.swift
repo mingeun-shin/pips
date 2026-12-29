@@ -155,12 +155,21 @@ final class DotButton: NSButton {
     static func width(_ label: String) -> CGFloat { CGFloat(label.count * 6) * 2 }
 }
 
-/// A row of dots that fills up to the current value.
+/// A row of dots that fills up to the current value, or a waveform if there are levels to show.
 final class DotSliderCell: NSSliderCell {
+    /// 0...1 from start to end.
+    var levels: [Float] = [] {
+        didSet {
+            stencil = nil
+            controlView?.needsDisplay = true
+        }
+    }
+
     override func drawBar(inside rect: NSRect, flipped: Bool) {
         guard let bounds = controlView?.bounds else { return }
-        let pitch: CGFloat = 6, count = Int(bounds.width / pitch)
         let fraction = maxValue > minValue ? (doubleValue - minValue) / (maxValue - minValue) : 0
+        if !levels.isEmpty { return drawWaveform(in: bounds, fraction: fraction) }
+        let pitch: CGFloat = 6, count = Int(bounds.width / pitch)
         let filled = isEnabled ? Int((Double(count) * fraction).rounded()) : 0
         for i in 0..<count {
             (i < filled ? PlayerDefaults.bright : PlayerDefaults.faint).setFill()
@@ -169,6 +178,46 @@ final class DotSliderCell: NSSliderCell {
         }
     }
 
+    /// The dots as a stencil, drawn once per song and window width. Drawing them every second took 2.5% of a core.
+    private var stencil: CGImage?
+
+    private func drawWaveform(in bounds: NSRect, fraction: Double) {
+        guard let context = NSGraphicsContext.current?.cgContext else { return }
+        let pitch: CGFloat = 4, columns = Int(bounds.width / pitch), scale = controlView?.window?.backingScaleFactor ?? 2
+        if stencil?.width != Int(bounds.width * scale) { stencil = makeStencil(bounds.size, pitch, columns, scale) }
+        guard let stencil else { return }
+        let x = CGFloat(min(Int(Double(columns) * fraction), columns - 1)) * pitch
+        context.saveGState()
+        context.clip(to: bounds, mask: stencil)
+        for (color, start, end) in [(PlayerDefaults.bright, 0, x), (PlayerDefaults.accent, x, x + pitch), (PlayerDefaults.faint, x + pitch, bounds.width)] {
+            context.setFillColor(color.cgColor)
+            context.fill(CGRect(x: start, y: 0, width: end - start, height: bounds.height))
+        }
+        context.restoreGState()
+    }
+
+    private func makeStencil(_ size: CGSize, _ pitch: CGFloat, _ columns: Int, _ scale: CGFloat) -> CGImage? {
+        guard let context = CGContext(data: nil, width: Int(size.width * scale), height: Int(size.height * scale), bitsPerComponent: 8, bytesPerRow: 0,
+                                      space: CGColorSpaceCreateDeviceGray(), bitmapInfo: 0) else { return nil }
+        context.scaleBy(x: scale, y: scale)
+        context.setFillColor(gray: 1, alpha: 1)
+        let rows = Int(size.height / pitch), dot = pitch * 0.82
+        for x in 0..<columns {
+            let first = x * levels.count / columns, last = max((x + 1) * levels.count / columns, first + 1)
+            // Silence still gets one dot, so the bar has no holes.
+            let height = 1 + Int((levels[first..<last].max()! * Float(rows - 1)).rounded())
+            // Counted from the top of the image, because the slider's view is flipped.
+            for y in rows - height..<rows { context.fillEllipse(in: CGRect(x: CGFloat(x) * pitch, y: CGFloat(y) * pitch, width: dot, height: dot)) }
+        }
+        return context.makeImage()
+    }
+
+    /// Leaves no room for a knob, so a click lands on the dot under the pointer.
+    override var knobThickness: CGFloat { 0 }
+    override func knobRect(flipped: Bool) -> NSRect {
+        let bounds = controlView?.bounds ?? .zero
+        return NSRect(x: bounds.width * (maxValue > minValue ? (doubleValue - minValue) / (maxValue - minValue) : 0), y: 0, width: 0, height: bounds.height)
+    }
     override func drawKnob(_ knobRect: NSRect) {}
 }
 

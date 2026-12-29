@@ -161,6 +161,8 @@ final class MainWindow: NSWindowController, NSWindowDelegate, NSTableViewDataSou
     private var status: NSButton!
     private var progress, volume: NSSlider!
     private var timer: Timer?
+    private var waveformPath: String?
+    private var waveformTask: Task<Void, Never>?
     private var ids: [Int64] = []
     private var restoring = false
     private static let queueRow = NSPasteboard.PasteboardType("io.github.mingeun-shin.pips.queue-row")
@@ -295,7 +297,7 @@ final class MainWindow: NSWindowController, NSWindowDelegate, NSTableViewDataSou
         shuffleButton.frame = NSRect(x: m + 112, y: bar + 22, width: 40, height: 40)
         repeatButton.frame = NSRect(x: m + 156, y: bar + 22, width: 40, height: 40)
         nowPlaying.frame = NSRect(x: m + 220, y: bar + 22, width: w - 2 * m - 220, height: 48)
-        progress.frame = NSRect(x: m, y: bar + 86, width: w - 2 * m - 120, height: 20)
+        progress.frame = NSRect(x: m, y: bar + 80, width: w - 2 * m - 120, height: 32)
         volume.frame = NSRect(x: w - m - 90, y: bar + 86, width: 90, height: 20)
         let total = DotButton.width("+ Add folder") + 40 + DotButton.width("+ Add files")
         addFolder.frame = NSRect(x: (w - total) / 2, y: scroll.frame.midY - 17, width: DotButton.width("+ Add folder"), height: 34)
@@ -357,6 +359,21 @@ final class MainWindow: NSWindowController, NSWindowDelegate, NSTableViewDataSou
         }
         updateTime()
         updateTimer()
+        updateWaveform()
+    }
+
+    /// Reads the current song once it is open. A restored song shows a plain line until Play, because its file stays closed.
+    private func updateWaveform() {
+        let path = player.quality == nil ? nil : player.track?.path
+        guard path != waveformPath, let slider = progress.cell as? DotSliderCell else { return }
+        waveformPath = path
+        waveformTask?.cancel()
+        slider.levels = []
+        guard let path else { return }
+        waveformTask = Task.detached(priority: .utility) {
+            let levels = Waveform.read(path)
+            await MainActor.run { if !Task.isCancelled { slider.levels = levels } }
+        }
     }
 
     private func updateTime() {
@@ -604,6 +621,7 @@ final class MainWindow: NSWindowController, NSWindowDelegate, NSTableViewDataSou
         saveScroll()
         timer?.invalidate()
         timer = nil
+        waveformTask?.cancel()
         app.windowClosed()
     }
 }

@@ -63,6 +63,9 @@ Drag songs in Up Next to change their order. Select several songs to move them t
 When you turn shuffle on, the current song keeps playing and Pips shuffles the rest of the queue after it.
 When you turn shuffle off, the queue returns to its original order.
 
+The seek bar shows how loud the song is from start to end. Click or drag to jump to any part. It appears a moment after a song starts,
+and a song restored from last time shows a plain line until you press Play.
+
 Repeat all starts the queue again after the last song. With shuffle on, each lap gets a new order.
 Repeat one plays the same song until you change it.
 
