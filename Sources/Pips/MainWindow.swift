@@ -118,9 +118,26 @@ final class NowPlayingView: NSView {
 
 final class RootView: NSView {
     var onLayout: (NSRect) -> Void = { _ in }
+    var canDrop: () -> Bool = { false }
+    var onDrop: ([String]) -> Void = { _ in }
     override var isFlipped: Bool { true }
     override func layout() { super.layout(); onLayout(bounds) }
     override func draw(_ dirtyRect: NSRect) { PlayerDefaults.background.setFill(); dirtyRect.fill() }
+
+    /// The folders and music files in a drag. Anything else in it is ignored.
+    private func music(in drag: NSDraggingInfo) -> [String] {
+        let urls = drag.draggingPasteboard.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL] ?? []
+        return urls.filter { $0.hasDirectoryPath || Importer.extensions.contains($0.pathExtension.lowercased()) }.map(\.path)
+    }
+
+    override func draggingEntered(_ drag: NSDraggingInfo) -> NSDragOperation { canDrop() && !music(in: drag).isEmpty ? .copy : [] }
+
+    override func performDragOperation(_ drag: NSDraggingInfo) -> Bool {
+        let paths = music(in: drag)
+        guard canDrop(), !paths.isEmpty else { return false }
+        onDrop(paths)
+        return true
+    }
 }
 
 /// Rows and buttons do not take keyboard focus when clicked, so the window has to end typing itself.
@@ -247,6 +264,9 @@ final class MainWindow: NSWindowController, NSWindowDelegate, NSTableViewDataSou
         buttons.forEach(root.addSubview)
         sortButtons.values.forEach(root.addSubview)
         others.forEach(root.addSubview)
+        root.registerForDraggedTypes([.fileURL])
+        root.canDrop = { [weak self] in self.map { !$0.app.isImporting } ?? false }
+        root.onDrop = { [weak self] in self?.app.add($0.map(Importer.canonical)) }
         root.onLayout = { [weak self] in self?.layout($0) }
         window.contentView = root
     }

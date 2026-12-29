@@ -230,6 +230,27 @@ final class LibraryTests: TemporaryLibraryTest {
     }
 }
 
+/// Stands in for a drag from Finder.
+final class FakeDrag: NSObject, NSDraggingInfo {
+    let draggingPasteboard = NSPasteboard.withUniqueName()
+    init(_ urls: [URL]) { draggingPasteboard.clearContents(); draggingPasteboard.writeObjects(urls as [NSURL]) }
+    var draggingDestinationWindow: NSWindow? { nil }
+    var draggingSourceOperationMask: NSDragOperation { .every }
+    var draggingLocation: NSPoint { .zero }
+    var draggedImageLocation: NSPoint { .zero }
+    var draggedImage: NSImage? { nil }
+    var draggingSource: Any? { nil }
+    var draggingSequenceNumber: Int { 0 }
+    var draggingFormation: NSDraggingFormation = .default
+    var animatesToDestination = false
+    var numberOfValidItemsForDrop = 0
+    var springLoadingHighlight: NSSpringLoadingHighlight { .none }
+    func slideDraggedImage(to screenPoint: NSPoint) {}
+    func enumerateDraggingItems(options: NSDraggingItemEnumerationOptions, for view: NSView?, classes: [AnyClass],
+                                searchOptions: [NSPasteboard.ReadingOptionKey: Any], using block: (NSDraggingItem, Int, UnsafeMutablePointer<ObjCBool>) -> Void) {}
+    func resetSpringLoading() {}
+}
+
 @MainActor
 final class PlayerTests: TemporaryLibraryTest {
     func wait(_ what: String, _ condition: @escaping () -> Bool) async throws {
@@ -393,6 +414,33 @@ final class PlayerTests: TemporaryLibraryTest {
         try await wait("window release") { app.window == nil }
     }
 
+    func testDroppingFoldersAndFilesAddsThem() async throws {
+        _ = NSApplication.shared
+        let outside = folder.appending(path: "outside").path
+        try FileManager.default.createDirectory(atPath: outside, withIntermediateDirectories: true)
+        try makeWAV("a.wav"); try makeWAV("sub/b.wav")
+        let loose = outside + "/loose.WAV", text = outside + "/notes.txt"
+        try FileManager.default.moveItem(atPath: makeWAV("c.wav"), toPath: loose)
+        try Data("hi".utf8).write(to: URL(fileURLWithPath: text))
+        let app = try AppController(libraryPath: library.path)
+        app.showWindow()
+        let root = try XCTUnwrap(app.window?.window?.contentView)
+        func drag(_ paths: [String]) -> FakeDrag { FakeDrag(paths.map { URL(fileURLWithPath: $0) }) }
+
+        XCTAssertEqual(root.draggingEntered(drag([text])), [])
+        XCTAssertFalse(root.performDragOperation(drag([text])))
+        XCTAssertEqual(root.draggingEntered(drag([music, loose, text])), .copy)
+        XCTAssertTrue(root.performDragOperation(drag([music, loose, text])))
+        XCTAssertEqual(root.draggingEntered(drag([music])), [], "not while a scan is running")
+        try await wait("scan") { !app.isImporting }
+        XCTAssertEqual(try app.library.sources(), [music])
+        XCTAssertEqual(try app.library.looseFiles(), [loose])
+        XCTAssertEqual(app.visibleTracks().count, 3)
+        XCTAssertEqual(app.failures, [])
+        app.window?.window?.close()
+        try await wait("window release") { app.window == nil }
+    }
+
     func testAddButtonsAreOffDuringAScan() async throws {
         _ = NSApplication.shared
         try makeWAV("a.wav")
@@ -483,7 +531,8 @@ final class PlayerTests: TemporaryLibraryTest {
             player.play([ids[0], ids[1]], at: 0)
             try await wait("audio") { player.elapsed > 0.5 }
             change()
-            try await wait("next track") { player.elapsed < 0.4 }
+            let before = startTime(of: player)
+            try await wait("next track") { player.isPlaying && self.startTime(of: player) > before + 1 }
             try await wait("track \(id)") { player.track?.id == id && player.elapsed > 0.2 }
         }
         try await plays(ids[2]) { player.playNext([ids[2]]) }
