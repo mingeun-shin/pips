@@ -26,6 +26,26 @@ struct DatabaseError: LocalizedError {
     var errorDescription: String? { message }
 }
 
+extension String {
+    /// Puts spaces around each Japanese, Chinese and Korean character, so that search treats it as a word of its own. nil if there are none.
+    var spacedForSearch: String? {
+        func standsAlone(_ c: Unicode.Scalar) -> Bool {
+            switch c.value {
+            case 0x1100...0x11FF, 0x3005...0x3007, 0x3040...0x30FF, 0x3130...0x318F, 0x31F0...0x31FF, 0x3400...0x4DBF, 0x4E00...0x9FFF,
+                 0xAC00...0xD7A3, 0xF900...0xFAFF, 0xFF66...0xFF9F, 0x20000...0x3FFFF: true
+            default: false
+            }
+        }
+        guard unicodeScalars.contains(where: standsAlone) else { return nil }
+        var spaced = String.UnicodeScalarView()
+        // File names can hold a character in parts, such as "か" and a separate voicing mark.
+        for c in precomposedStringWithCanonicalMapping.unicodeScalars {
+            if standsAlone(c) { spaced.append(contentsOf: [" ", c, " "]) } else { spaced.append(c) }
+        }
+        return String(spaced)
+    }
+}
+
 final class Database {
     private var handle: OpaquePointer?
     private var statements: [String: OpaquePointer] = [:]
@@ -35,6 +55,13 @@ final class Database {
             throw error()
         }
         sqlite3_busy_timeout(handle, 5000)
+        // Used by the triggers that fill the search index, so every connection needs it.
+        sqlite3_create_function_v2(handle, "spaced", 1, SQLITE_UTF8 | SQLITE_DETERMINISTIC | SQLITE_INNOCUOUS, nil, { context, _, values in
+            guard let value = values?[0], let bytes = sqlite3_value_text(value) else { return sqlite3_result_null(context) }
+            let text = String(cString: bytes), spaced = text.spacedForSearch
+            if spaced == nil { return sqlite3_result_value(context, value) }
+            sqlite3_result_text(context, spaced, -1, unsafeBitCast(-1, to: sqlite3_destructor_type.self))
+        }, nil, nil, nil)
         try run("PRAGMA journal_mode=WAL")
         try run("PRAGMA cache_size=-1024")
     }
@@ -109,8 +136,9 @@ final class Library {
         db = try Database(path: path)
         var version: Int64 = 0
         try db.run("PRAGMA user_version") { version = $0.int(0) }
-        guard version <= 1 else { throw DatabaseError(message: "This library was made by a newer version of the player.") }
+        guard version <= 2 else { throw DatabaseError(message: "This library was made by a newer version of the player.") }
         if version == 0 { try createSchema() }
+        if version < 2 { try createSearch() }
         // Kept beside the tracks because the queue refers to their IDs. Older versions ignore this table.
         try db.run("CREATE TABLE IF NOT EXISTS playback(id INTEGER PRIMARY KEY CHECK(id=1), state TEXT NOT NULL)")
         // Present only when it is newer than the state above.
@@ -126,16 +154,26 @@ final class Library {
                 duration REAL NOT NULL, size INTEGER NOT NULL, mtime REAL NOT NULL, available INTEGER NOT NULL DEFAULT 1)
                 """)
             for sort in Sort.allCases { try db.run("CREATE INDEX by_\(sort.rawValue) ON tracks(\(sort.columns))") }
+            try db.run("PRAGMA user_version=1")
+        }
+    }
+
+    /// Version 2 of the library. Version 1 indexed a run of Japanese or Chinese text as a single word.
+    private func createSearch() throws {
+        try db.transaction {
+            for name in ["track_added", "track_removed", "track_changed"] { try db.run("DROP TRIGGER IF EXISTS \(name)") }
+            try db.run("DROP TABLE IF EXISTS search")
             try db.run("""
                 CREATE VIRTUAL TABLE search USING fts5(title, artist, album, content='tracks', content_rowid='id',
                 tokenize='unicode61 remove_diacritics 2', prefix='1 2')
                 """)
-            let add = "INSERT INTO search(rowid,title,artist,album) VALUES(new.id,new.title,new.artist,new.album);"
-            let drop = "INSERT INTO search(search,rowid,title,artist,album) VALUES('delete',old.id,old.title,old.artist,old.album);"
+            let add = "INSERT INTO search(rowid,title,artist,album) VALUES(new.id,spaced(new.title),spaced(new.artist),spaced(new.album));"
+            let drop = "INSERT INTO search(search,rowid,title,artist,album) VALUES('delete',old.id,spaced(old.title),spaced(old.artist),spaced(old.album));"
             try db.run("CREATE TRIGGER track_added AFTER INSERT ON tracks BEGIN \(add) END")
             try db.run("CREATE TRIGGER track_removed AFTER DELETE ON tracks BEGIN \(drop) END")
             try db.run("CREATE TRIGGER track_changed AFTER UPDATE OF title,artist,album ON tracks BEGIN \(drop) \(add) END")
-            try db.run("PRAGMA user_version=1")
+            try db.run("INSERT INTO search(rowid,title,artist,album) SELECT id,spaced(title),spaced(artist),spaced(album) FROM tracks")
+            try db.run("PRAGMA user_version=2")
         }
     }
 
@@ -158,8 +196,8 @@ final class Library {
 
     /// The query in SQLite's search syntax, or nil if it has nothing to look for.
     static func match(_ query: String) -> String? {
-        let terms = query.split(whereSeparator: \.isWhitespace).filter { $0.contains { $0.isLetter || $0.isNumber } }
-        return terms.isEmpty ? nil : terms.map { "\"\($0.replacingOccurrences(of: "\"", with: "\"\""))\"*" }.joined(separator: " ")
+        let terms = query.split(whereSeparator: \.isWhitespace).map(String.init).filter { $0.contains { $0.isLetter || $0.isNumber } }
+        return terms.isEmpty ? nil : terms.map { "\"\(($0.spacedForSearch ?? $0).replacingOccurrences(of: "\"", with: "\"\""))\"*" }.joined(separator: " ")
     }
 
     /// The folders directly inside a folder that hold songs at any depth, in Finder's order. nil gives the added folders.

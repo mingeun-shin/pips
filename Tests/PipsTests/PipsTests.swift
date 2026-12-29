@@ -273,6 +273,38 @@ final class LibraryTests: TemporaryLibraryTest {
         }
     }
 
+    func testSearchFindsJapaneseChineseAndKoreanInsideWords() throws {
+        func insert(_ path: String, _ title: String, _ artist: String) throws {
+            try library.db.run("INSERT INTO tracks(path,title,artist,album,disc,number,duration,size,mtime) VALUES(?,?,?,'',0,0,1,1,1)", [path, title, artist])
+        }
+        // What version 0.6 left behind: the old triggers and an index with whole runs of characters.
+        try library.db.transaction {
+            for name in ["track_added", "track_removed", "track_changed"] { try library.db.run("DROP TRIGGER \(name)") }
+            try library.db.run("DROP TABLE search")
+            try library.db.run("CREATE VIRTUAL TABLE search USING fts5(title, artist, album, content='tracks', content_rowid='id', tokenize='unicode61 remove_diacritics 2', prefix='1 2')")
+            try library.db.run("CREATE TRIGGER track_added AFTER INSERT ON tracks BEGIN INSERT INTO search(rowid,title,artist,album) VALUES(new.id,new.title,new.artist,new.album); END")
+            try library.db.run("PRAGMA user_version=1")
+        }
+        try insert("/1", "夜の東京2020 Remix", "国際交流基金")
+        XCTAssertEqual(try all("東京").count, 0)
+        library = try Library(path: library.path)
+        try insert("/2", "첫사랑", "방탄소년단")
+        try insert("/3", "カ\u{3099}ラスの月", "月亮代表我的心")  // "ガ" in two parts, as in some file names
+        try insert("/4", "京東 Song", "東")
+        for (query, paths) in [("東京", ["/1"]), ("東", ["/1", "/4"]), ("交流 remi", ["/1"]), ("京2020", ["/1"]), ("202", ["/1"]), ("사랑", ["/2"]), ("소년 첫", ["/2"]),
+                               ("ガラス", ["/3"]), ("カラス", []), ("代表", ["/3"]), ("月亮代表我的心", ["/3"]), ("京東 so", ["/4"]), ("ong", [])] as [(String, [String])] {
+            XCTAssertEqual(try all(query).map(\.path).sorted(), paths, query)
+        }
+        try library.db.run("UPDATE tracks SET title='東京タワー' WHERE path='/2'")
+        library.invalidate()
+        XCTAssertEqual(try all("京タワ").map(\.path), ["/2"])
+        XCTAssertEqual(try all("사랑").count, 0, "the old title is forgotten")
+        try library.removeTracks([try XCTUnwrap(all("京タワ").first).id])
+        XCTAssertEqual(try all("東京").map(\.path), ["/1"])
+        library = try Library(path: library.path)
+        XCTAssertEqual(try all("東京").map(\.path), ["/1"], "opening again changes nothing")
+    }
+
     func testSearchStaysFastAt100kTracks() throws {
         let words = (0..<4000).map { i in ["ka", "mo", "ri", "ta", "el", "so"][i % 6] + ["ver", "lun", "dra", "min"][i % 4] + String(i, radix: 26) }
         try library.db.transaction {
