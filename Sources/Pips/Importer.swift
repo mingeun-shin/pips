@@ -16,6 +16,8 @@ struct Importer {
     let report: (Progress) -> Void
     private var progress = Progress()
     private var batch: [Track] = []
+    /// Known songs in the current folder that were found unchanged under their exact path.
+    private var present: Int64 = 0
 
     init(databasePath: String, report: @escaping (Progress) -> Void) throws {
         db = try Database(path: databasePath)
@@ -45,7 +47,8 @@ struct Importer {
     }
 
     private mutating func scan(folder: String) async throws {
-        let files = FileManager.default.enumerator(at: URL(fileURLWithPath: folder), includingPropertiesForKeys: nil,
+        present = 0
+        let files = FileManager.default.enumerator(at: URL(fileURLWithPath: folder), includingPropertiesForKeys: [],
                                                    options: [.skipsHiddenFiles, .skipsPackageDescendants], errorHandler: { _, _ in true })
         // The path is read inside the pool too, or a large folder leaves megabytes of temporary objects behind.
         while !Task.isCancelled, let path = autoreleasepool(invoking: { (files?.nextObject() as? URL)?.path }) {
@@ -54,6 +57,10 @@ struct Importer {
         try flush()
         // Only a finished scan of a folder that is still there may mark files missing.
         guard !Task.isCancelled, FileManager.default.fileExists(atPath: folder) else { return }
+        // Usually every known song was just seen, so there is no need to look for each one again.
+        var known: Int64 = 0
+        try db.run("SELECT count(*) FROM tracks WHERE available=1 AND path >= ?||'/' AND path < ?||'0'", [folder, folder]) { known = $0.int(0) }
+        guard present != known else { return }
         var missing: [Int64] = []
         try db.run("SELECT id,path FROM tracks WHERE available=1 AND path >= ?||'/' AND path < ?||'0'", [folder, folder]) {
             var info = stat()
@@ -62,28 +69,36 @@ struct Importer {
         try db.transaction { for id in missing { try db.run("UPDATE tracks SET available=0 WHERE id=?", [id]) } }
     }
 
-    private mutating func add(_ rawPath: String) async throws {
-        let path = Self.canonical(rawPath)
-        var info = stat()
-        guard stat(path, &info) == 0, info.st_mode & S_IFMT == S_IFREG else { progress.failures.append(path); return }
-        let size = Int64(info.st_size)
-        let mtime = Double(info.st_mtimespec.tv_sec) + Double(info.st_mtimespec.tv_nsec) / 1e9
-
+    /// Whether the library already has this exact file, unchanged.
+    private mutating func isUnchanged(_ path: String, _ info: stat) throws -> Bool {
         var unchanged = false, available = false
         try db.run("SELECT size,mtime,available FROM tracks WHERE path=?", [path]) {
-            unchanged = $0.int(0) == size && $0.double(1) == mtime
+            unchanged = $0.int(0) == info.st_size && $0.double(1) == Self.modified(info)
             available = $0.int(2) != 0
         }
-        if unchanged {
-            if !available { try db.run("UPDATE tracks SET available=1 WHERE path=?", [path]) }
-            progress.unchanged += 1
-            if progress.unchanged % 1000 == 0 { report(progress) }
+        guard unchanged else { return false }
+        if !available { try db.run("UPDATE tracks SET available=1 WHERE path=?", [path]) }
+        progress.unchanged += 1
+        if progress.unchanged % 1000 == 0 { report(progress) }
+        return true
+    }
+
+    private static func modified(_ info: stat) -> Double { Double(info.st_mtimespec.tv_sec) + Double(info.st_mtimespec.tv_nsec) / 1e9 }
+
+    private mutating func add(_ rawPath: String) async throws {
+        var info = stat()
+        // Working out the canonical path is slow, and a known file that is not a link already has it.
+        if lstat(rawPath, &info) == 0, info.st_mode & S_IFMT == S_IFREG, try isUnchanged(rawPath, info) {
+            present += 1
             return
         }
+        let path = Self.canonical(rawPath)
+        guard stat(path, &info) == 0, info.st_mode & S_IFMT == S_IFREG else { progress.failures.append(path); return }
+        if path != rawPath, try isUnchanged(path, info) { return }
         guard var track = autoreleasepool(invoking: { Self.readTags(path) }) else { progress.failures.append(path); return }
         track.disc = await Self.readDisc(path)
-        track.size = size
-        track.mtime = mtime
+        track.size = Int64(info.st_size)
+        track.mtime = Self.modified(info)
         batch.append(track)
         if batch.count >= Self.batchSize { try flush() }
     }

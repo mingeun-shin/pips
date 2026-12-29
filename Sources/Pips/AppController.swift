@@ -13,6 +13,8 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuItemValidation
     private(set) var failures: [String] = []
     private var offline: [String] = []
     private var lastReload = Date.distantPast
+    /// Songs added or updated by this scan that the list already shows.
+    private var changesShown = 0
 
     init(libraryPath: String) throws {
         library = try Library(path: libraryPath)
@@ -223,6 +225,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuItemValidation
     private func startImport(_ paths: [String], quietly: Bool = false) {
         guard importTask == nil else { return }
         importProgress = .init()
+        changesShown = 0
         message = nil
         failures = []
         let databasePath = library.path
@@ -246,6 +249,8 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuItemValidation
         // Re-reading a large library after every batch would slow browsing, so once a second is enough.
         guard Date().timeIntervalSince(lastReload) > 1 else { return }
         lastReload = Date()
+        guard progress.imported > changesShown else { window?.refresh(); return }
+        changesShown = progress.imported
         library.invalidate()
         window?.libraryChanged()
     }

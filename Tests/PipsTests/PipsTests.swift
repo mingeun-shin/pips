@@ -183,6 +183,14 @@ final class LibraryTests: TemporaryLibraryTest {
         try await scan([music])
         XCTAssertEqual(try all("b").first?.id, id)
         XCTAssertEqual(try all("b").first?.available, true)
+
+        // One song leaves as another arrives, and a link points at a song that is already known.
+        try FileManager.default.removeItem(atPath: b)
+        try makeWAV("c.wav")
+        try FileManager.default.createSymbolicLink(atPath: music + "/link.wav", withDestinationPath: music + "/a.wav")
+        progress = try await scan([music])
+        XCTAssertEqual([progress.imported, progress.unchanged], [1, 2])
+        XCTAssertEqual(try all().map { "\($0.title) \($0.available)" }, ["a true", "b false", "c true"])
     }
 
     func testFLACDiscNumberIsRead() async throws {
