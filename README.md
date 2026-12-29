@@ -3,27 +3,30 @@
 Pips is an offline macOS player for music files you already have. It draws its titles, icons and sliders as white dots on black.
 It reads your music files and never copies, moves, retags or deletes them.
 
-## Run
+## Download
 
-You need Xcode and macOS 14 or later.
+**[Download Pips.zip](https://github.com/mingeun-shin/pips/releases/latest/download/Pips.zip)**
 
-    git clone https://github.com/mingeun-shin/pips.git
-    cd pips
-    ./build.sh             # creates build/Pips.app
-    open build/Pips.app
+You need macOS 14 or later. Pips runs on Apple silicon and Intel Macs.
 
-The first time, click **+ Add folder** and choose a folder of music. Double-click a song to play it.
+1. Double-click `Pips.zip` to unzip it, then drag Pips into your Applications folder.
+2. Open Pips. macOS says that it cannot verify the app, because Pips is not registered with Apple. Click **Done**.
+3. Open **System Settings > Privacy & Security** and scroll down to the message about Pips. Click **Open Anyway** and confirm.
+4. In Pips, click **+ Add folder** and choose a folder of music. If macOS asks for access to the folder, click **Allow**.
+5. Double-click a song to play it.
 
-To keep Pips, drag `build/Pips.app` into your Applications folder. After that, open it like any other app.
+You only do steps 2 and 3 once for each version you download.
 
-macOS may ask for folder access again after a rebuild. To avoid that, set `SIGN_ID` to your signing identity.
+## Add and remove music
 
-## Test
+Drop folders or files onto the window, or use the File menu. Pips plays MP3, M4A (AAC and Apple Lossless), FLAC, WAV and AIFF files.
+Press ⌘R after you add files to a folder that is already in Pips.
 
-    swift test                     # runs the tests
-    SNAPSHOT_DIR=/tmp swift test   # also saves pictures of the window
+To remove a folder, choose it under **File > Remove Folder**. To remove a song that you added by itself, right-click it and choose
+**Remove from Library**. A song inside an added folder can only be removed with its folder. Pips takes removed songs out of the
+library and the queue, and leaves the files on your Mac.
 
-## Use
+## Keyboard shortcuts
 
 | Key | Action |
 | --- | --- |
@@ -43,32 +46,42 @@ macOS may ask for folder access again after a rebuild. To avoid that, set `SIGN_
 | ⇧⌘O | Add files |
 | ⌘R | Rescan |
 
+## Playback
+
 The music keeps playing when you close the window. Click the Dock icon to reopen it. Press ⌘Q to quit.
+Pips remembers the queue, the song and your place in it. It opens paused, so press Space to continue.
 
 When you turn shuffle on, the current song keeps playing and Pips shuffles the rest of the queue after it.
 When you turn shuffle off, the queue returns to its original order.
 
-Repeat all starts the queue again after the last song. With shuffle on, each lap gets a new order. Repeat one plays the same song until you change it.
+Repeat all starts the queue again after the last song. With shuffle on, each lap gets a new order.
+Repeat one plays the same song until you change it.
 
-When you quit, Pips remembers the queue, the song and your place in it. It opens paused, so press Space to continue.
+Songs follow each other without a gap. A label under the time shows the bit depth and sample rate of a lossless file (`FLAC 24/192`)
+or the bitrate of any other file (`MP3 320K`). Pips does not change your Mac's output sample rate to match the file.
 
-Pips plays MP3, M4A (AAC and Apple Lossless), FLAC, WAV and AIFF files.
-Songs follow each other without a gap. While a song plays, a small label shows its quality: bit depth and sample rate for
-lossless files (`FLAC 24/192`), bitrate for the rest (`MP3 320K`).
-
-Pips plays through your Mac's current output settings. It does not change the output's sample rate to match the file.
+## Search
 
 Search matches the start of words in the title, artist and album. Japanese and Chinese text has no spaces, so Pips treats
 each run of characters as one word. Search for it from its first character.
 
-## Customize
+## Build from source
+
+You need Xcode.
+
+    git clone https://github.com/mingeun-shin/pips.git
+    cd pips
+    ./build.sh             # creates build/Pips.app
+    open build/Pips.app
+
+Quit Pips before you open a new build. macOS may ask for folder access again after a rebuild. To avoid that, set `SIGN_ID` to your
+signing identity.
+
+    swift test                     # runs the tests
+    SNAPSHOT_DIR=/tmp swift test   # also saves pictures of the window
+    ./build.sh zip                 # creates build/Pips.zip for Apple silicon and Intel
 
 Colors, fonts, row height and the single-key shortcuts are in `Sources/Pips/PlayerDefaults.swift`. Edit the file, then run `./build.sh`.
-
-To add music, drop folders or files onto the window, or use the File menu.
-
-To remove a folder from the library, choose it under File > Remove Folder. Its songs also leave the queue. Your music files are not touched.
-To remove a song you added by itself, right-click it and choose Remove from Library. A song inside an added folder can only be removed with its folder.
 
 Pips stores its library in `~/Library/Application Support/Pips`. Set `PIPS_DATA` to use a different folder.
 
@@ -76,6 +89,7 @@ Pips stores its library in `~/Library/Application Support/Pips`. Set `PIPS_DATA`
 
 I took these on 28 December 2026 on an M1 Pro with 16 GB of memory, running macOS 27.0.1. Pips was a release build.
 Memory is the physical footprint that the macOS `footprint` command reports, added up across all of an app's processes.
+The app size is for a build made on that Mac. The download is larger because it also contains the Intel version.
 
 ### Idle memory compared with other apps
 
@@ -101,3 +115,7 @@ Spotify also streams music, which Pips does not do. I did not measure the other 
 | CPU while playing, window closed | 1.1% of one core | median of 3 runs of 25 seconds |
 
 The playback numbers come from a small test program that runs the same code as the app. A bare AVPlayer used 0.97% of one core on the same MP3. I have not measured battery use or sessions longer than a minute.
+
+## Copyright
+
+Copyright 2026 mingeun-shin. All rights reserved. Pips is free to download and use.
