@@ -20,5 +20,6 @@ enum PlayerDefaults {
 
     // Single-key shortcuts, active whenever you are not typing in search
     static let shuffleKey = "s"
+    static let repeatKey = "r"
     static let searchKey = "/"
 }

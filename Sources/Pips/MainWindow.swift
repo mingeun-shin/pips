@@ -119,6 +119,15 @@ final class RootView: NSView {
     override func draw(_ dirtyRect: NSRect) { PlayerDefaults.background.setFill(); dirtyRect.fill() }
 }
 
+/// Rows and buttons do not take keyboard focus when clicked, so the window has to end typing itself.
+final class PlayerWindow: NSWindow {
+    var onMouseDown: (NSEvent) -> Void = { _ in }
+    override func sendEvent(_ event: NSEvent) {
+        if event.type == .leftMouseDown || event.type == .rightMouseDown { onMouseDown(event) }
+        super.sendEvent(event)
+    }
+}
+
 final class MainWindow: NSWindowController, NSWindowDelegate, NSTableViewDataSource, NSTableViewDelegate, NSTextFieldDelegate, NSMenuItemValidation {
     private unowned let app: AppController
     private var player: Player { app.player }
@@ -126,7 +135,7 @@ final class MainWindow: NSWindowController, NSWindowDelegate, NSTableViewDataSou
     private let scroll = OverlayScrollView()
     private let search = NSTextField()
     private let nowPlaying = NowPlayingView()
-    private var libraryTab, queueTab, playButton, previousButton, nextButton, shuffleButton, addButton, addFolder, addFiles: DotButton!
+    private var libraryTab, queueTab, playButton, previousButton, nextButton, shuffleButton, repeatButton, addButton, addFolder, addFiles: DotButton!
     private var sortButtons: [Sort: NSButton] = [:]
     private var status: NSButton!
     private var progress, volume: NSSlider!
@@ -136,8 +145,8 @@ final class MainWindow: NSWindowController, NSWindowDelegate, NSTableViewDataSou
 
     init(app: AppController) {
         self.app = app
-        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 960, height: 620),
-                              styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView], backing: .buffered, defer: true)
+        let window = PlayerWindow(contentRect: NSRect(x: 0, y: 0, width: 960, height: 620),
+                                  styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView], backing: .buffered, defer: true)
         super.init(window: window)
         window.title = "Pips"
         window.titlebarAppearsTransparent = true
@@ -148,6 +157,7 @@ final class MainWindow: NSWindowController, NSWindowDelegate, NSTableViewDataSou
         window.isReleasedWhenClosed = false
         window.delegate = self
         build(in: window)
+        window.onMouseDown = { [weak self] in self?.leaveSearch(clicking: $0) }
         window.center()
         window.setFrameAutosaveName("main")
         search.stringValue = app.browse.query
@@ -175,6 +185,7 @@ final class MainWindow: NSWindowController, NSWindowDelegate, NSTableViewDataSou
         nextButton = DotButton(icon: .next, label: "Next", target: self, action: #selector(nextTrack))
         shuffleButton = DotButton(icon: .shuffle, label: "Shuffle", target: self, action: #selector(toggleShuffle))
         shuffleButton.toolTip = "Shuffle (\(PlayerDefaults.shuffleKey.uppercased()))"
+        repeatButton = DotButton(icon: .repeatAll, label: "Repeat", target: self, action: #selector(cycleRepeat))
         addButton = DotButton(label: "+", target: app, action: #selector(AppController.addFolder))
         addButton.setAccessibilityLabel("Add folder")
         addButton.toolTip = "Add folder (⌘O)"
@@ -227,7 +238,7 @@ final class MainWindow: NSWindowController, NSWindowDelegate, NSTableViewDataSou
         scroll.drawsBackground = false
         scroll.automaticallyAdjustsContentInsets = false
 
-        let buttons: [DotButton] = [libraryTab, queueTab, previousButton, playButton, nextButton, shuffleButton, addButton]
+        let buttons: [DotButton] = [libraryTab, queueTab, previousButton, playButton, nextButton, shuffleButton, repeatButton, addButton]
         let others: [NSView] = [search, scroll, status, nowPlaying, progress, volume, addFolder, addFiles]
         buttons.forEach(root.addSubview)
         sortButtons.values.forEach(root.addSubview)
@@ -254,7 +265,8 @@ final class MainWindow: NSWindowController, NSWindowDelegate, NSTableViewDataSou
         playButton.frame = NSRect(x: m + 30, y: bar + 22, width: 34, height: 40)
         nextButton.frame = NSRect(x: m + 68, y: bar + 22, width: 34, height: 40)
         shuffleButton.frame = NSRect(x: m + 112, y: bar + 22, width: 40, height: 40)
-        nowPlaying.frame = NSRect(x: m + 180, y: bar + 22, width: w - 2 * m - 180, height: 48)
+        repeatButton.frame = NSRect(x: m + 156, y: bar + 22, width: 40, height: 40)
+        nowPlaying.frame = NSRect(x: m + 220, y: bar + 22, width: w - 2 * m - 220, height: 48)
         progress.frame = NSRect(x: m, y: bar + 86, width: w - 2 * m - 120, height: 20)
         volume.frame = NSRect(x: w - m - 90, y: bar + 86, width: 90, height: 20)
         let total = DotButton.width("+ Add folder") + 40 + DotButton.width("+ Add files")
@@ -284,6 +296,7 @@ final class MainWindow: NSWindowController, NSWindowDelegate, NSTableViewDataSou
         let isEmpty = app.libraryIsEmpty && !app.browse.showsQueue
         addFolder.isHidden = !isEmpty
         addFiles.isHidden = !isEmpty
+        for button in [addButton, addFolder, addFiles] { button?.isEnabled = !app.isImporting }
         libraryTab.isLit = !app.browse.showsQueue
         libraryTab.showsMarker = !app.browse.showsQueue
         queueTab.isLit = app.browse.showsQueue
@@ -296,10 +309,15 @@ final class MainWindow: NSWindowController, NSWindowDelegate, NSTableViewDataSou
         playButton.setAccessibilityLabel(player.isPlaying ? "Pause" : "Play")
         playButton.isEnabled = player.queue.current != nil || !ids.isEmpty
         previousButton.isEnabled = player.track != nil
-        nextButton.isEnabled = player.queue.hasNext
+        nextButton.isEnabled = player.canGoNext
         shuffleButton.isLit = player.shuffle
         shuffleButton.showsMarker = player.shuffle
         shuffleButton.setAccessibilityValue(player.shuffle ? "on" : "off")
+        repeatButton.icon = player.repeatMode == .one ? .repeatOne : .repeatAll
+        repeatButton.isLit = player.repeatMode != .off
+        repeatButton.showsMarker = player.repeatMode != .off
+        repeatButton.toolTip = "Repeat: \(player.repeatMode.rawValue) (\(PlayerDefaults.repeatKey.uppercased()))"
+        repeatButton.setAccessibilityValue(player.repeatMode.rawValue)
         volume.floatValue = player.volume
         volume.setAccessibilityValueDescription("\(Int(player.volume * 100)) percent")
         status.title = app.statusText(shown: ids.count)
@@ -391,6 +409,10 @@ final class MainWindow: NSWindowController, NSWindowDelegate, NSTableViewDataSou
     @objc func nextTrack() { player.next() }
     @objc func previousTrack() { player.previous() }
     @objc func toggleShuffle() { player.shuffle.toggle() }
+    @objc func cycleRepeat() {
+        let modes = RepeatMode.allCases
+        player.repeatMode = modes[(modes.firstIndex(of: player.repeatMode)! + 1) % modes.count]
+    }
     @objc private func seek() { player.seek(to: progress.doubleValue) }
     @objc private func changeVolume() { player.volume = volume.floatValue }
     @objc private func playClicked() { if table.clickedRow >= 0 { play(row: table.clickedRow) } }
@@ -417,6 +439,11 @@ final class MainWindow: NSWindowController, NSWindowDelegate, NSTableViewDataSou
     @objc func focusSearch() {
         show(queue: false)
         window?.makeFirstResponder(search)
+    }
+
+    private func leaveSearch(clicking event: NSEvent) {
+        guard search.currentEditor() != nil, !search.bounds.contains(search.convert(event.locationInWindow, from: nil)) else { return }
+        window?.makeFirstResponder(table)
     }
 
     func controlTextDidChange(_ notification: Notification) {
@@ -449,6 +476,7 @@ final class MainWindow: NSWindowController, NSWindowDelegate, NSTableViewDataSou
         case "\r", "\u{3}": if table.selectedRow >= 0 { play(row: table.selectedRow) }
         case "\u{7F}": removeFromQueue()
         case PlayerDefaults.shuffleKey: toggleShuffle()
+        case PlayerDefaults.repeatKey: cycleRepeat()
         case PlayerDefaults.searchKey: focusSearch()
         default: return false
         }
@@ -487,12 +515,15 @@ final class MainWindow: NSWindowController, NSWindowDelegate, NSTableViewDataSou
         // Command-arrows move the insertion point while typing.
         let typing = window?.firstResponder is NSTextView
         switch item.action {
-        case #selector(nextTrack): return !typing && player.queue.hasNext
+        case #selector(nextTrack): return !typing && player.canGoNext
         case #selector(previousTrack): return !typing && player.track != nil
         case #selector(playNext), #selector(addToQueue): return !targetRows.isEmpty
         case #selector(removeFromQueue): return app.browse.showsQueue && targetRows.contains { $0 != player.queue.cursor }
         case #selector(clearUpcoming): return player.queue.hasNext
         case #selector(toggleShuffle): item.state = player.shuffle ? .on : .off
+        case #selector(cycleRepeat):
+            item.state = player.repeatMode == .off ? .off : .on
+            item.title = "Repeat: \(player.repeatMode.rawValue.capitalized)"
         default: break
         }
         return true

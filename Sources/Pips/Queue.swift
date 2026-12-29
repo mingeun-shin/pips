@@ -1,5 +1,5 @@
 /// Ordered track IDs plus a cursor. Holds no track records, so 100,000 entries cost about 1.2 MB.
-struct Queue {
+struct Queue: Codable {
     private(set) var items: [Int64] = []
     private(set) var cursor = 0
     /// Position each item had before shuffling. nil while in normal order.
@@ -8,6 +8,8 @@ struct Queue {
     var current: Int64? { items.indices.contains(cursor) ? items[cursor] : nil }
     var hasNext: Bool { cursor + 1 < items.count }
     var isShuffled: Bool { order != nil }
+    /// False for a saved queue that was damaged, which would otherwise crash on the first edit.
+    var isValid: Bool { items.indices.contains(cursor) && (order == nil || order?.count == items.count) }
 
     mutating func play(_ ids: [Int64], at index: Int, shuffled: Bool) {
         items = ids
@@ -49,6 +51,18 @@ struct Queue {
     }
 
     mutating func restart() { cursor = 0 }
+
+    /// Starts another lap. A shuffled queue gets an order that differs from the last one and does not open with the track that just ended.
+    mutating func startNextLap() {
+        // With two tracks, the only order that avoids playing one twice in a row is the current one.
+        if let old = order, items.count > 2 {
+            var positions = Array(items.indices)
+            repeat { positions.shuffle() } while positions[0] == cursor || positions.elementsEqual(items.indices)
+            items = positions.map { items[$0] }
+            order = positions.map { old[$0] }
+        }
+        cursor = 0
+    }
 
     mutating func jump(to index: Int) {
         if items.indices.contains(index) { cursor = index }

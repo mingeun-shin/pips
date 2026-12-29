@@ -30,6 +30,28 @@ final class QueueTests: XCTestCase {
         XCTAssertEqual(queue.cursor, 1)
     }
 
+    func testEachShuffledLapHasANewOrder() {
+        for count in [3, 4, 200] {
+            var queue = Queue()
+            let ids = (1...count).map(Int64.init)
+            queue.play(ids, at: 0, shuffled: true)
+            for _ in 0..<100 {
+                let previous = queue.items
+                while queue.advance() {}
+                queue.startNextLap()
+                XCTAssertEqual(queue.cursor, 0)
+                XCTAssertNotEqual(queue.items, previous)
+                XCTAssertNotEqual(queue.current, previous.last)
+                XCTAssertEqual(queue.items.sorted(), ids)
+            }
+            queue.setShuffled(false)
+            XCTAssertEqual(queue.items, ids)
+            while queue.advance() {}
+            queue.startNextLap()
+            XCTAssertEqual(queue.items, ids, "an unshuffled queue keeps its order")
+        }
+    }
+
     func testRepeatsRemoveAndClear() {
         var queue = Queue()
         queue.play([5, 5, 6, 5], at: 2, shuffled: false)
@@ -183,7 +205,7 @@ final class PlayerTests: TemporaryLibraryTest {
         try FileManager.default.removeItem(atPath: gone)
         try Data("garbage".utf8).write(to: URL(fileURLWithPath: corrupt))
         let player = Player(library: library)
-        player.volume = 0; player.shuffle = false
+        player.volume = 0; player.shuffle = false; player.repeatMode = .off
         let ids = try all().map(\.id)
         player.play(ids, at: 0)
         try await wait("end of queue") { !player.isPlaying }
@@ -199,7 +221,7 @@ final class PlayerTests: TemporaryLibraryTest {
         for i in 1...5 { try makeWAV("\(i).wav", seconds: 20) }
         try await scan([music])
         let player = Player(library: library)
-        player.volume = 0; player.shuffle = false
+        player.volume = 0; player.shuffle = false; player.repeatMode = .off
         player.play(try all().map(\.id), at: 2)
         try await wait("audio") { player.elapsed > 0.3 }
         let track = player.track?.id, before = player.elapsed
@@ -209,6 +231,131 @@ final class PlayerTests: TemporaryLibraryTest {
         player.shuffle = false
         XCTAssertEqual(player.queue.items, try all().map(\.id))
         player.pause()
+    }
+
+    func testRepeatAllWrapsAndRepeatOneStays() async throws {
+        try makeWAV("1.wav"); try makeWAV("2.wav")
+        try await scan([music])
+        let player = Player(library: library)
+        player.volume = 0; player.shuffle = false
+        let ids = try all().map(\.id)
+        var played: [Int64] = []
+        player.onChange = { if player.elapsed == 0, player.isPlaying, let id = player.track?.id { played.append(id) } }
+        player.repeatMode = .all
+        player.play(ids, at: 1)
+        try await wait("wrap to the first track") { player.track?.id == ids[0] }
+        player.repeatMode = .one
+        try await wait("audio") { player.elapsed > 0.2 }
+        played = []
+        try await wait("same track again") { !played.isEmpty }
+        XCTAssertEqual(played.first, ids[0])
+        XCTAssertTrue(player.isPlaying)
+        player.next()  // Next still leaves the repeated track
+        XCTAssertEqual(player.track?.id, ids[1])
+        XCTAssertFalse(player.canGoNext)
+        player.repeatMode = .off
+        player.pause()
+    }
+
+    func testRepeatAllSkipsMissingFilesButStopsWhenNothingPlays() async throws {
+        let first = try makeWAV("1.wav"); let last = try makeWAV("2.wav")
+        try await scan([music])
+        let player = Player(library: library)
+        player.volume = 0; player.shuffle = false; player.repeatMode = .all
+        let ids = try all().map(\.id)
+        try FileManager.default.removeItem(atPath: last)
+        player.play(ids, at: 1)
+        try await wait("wrap past the missing file") { player.track?.id == ids[0] && player.elapsed > 0.1 }
+        try FileManager.default.removeItem(atPath: first)
+        try await wait("stop") { !player.isPlaying }
+        player.repeatMode = .off
+    }
+
+    func testQueueComesBackPausedAtTheSamePlace() async throws {
+        for i in 1...5 { try makeWAV("\(i).wav", seconds: 20) }
+        try await scan([music])
+        let ids = try all().map(\.id)
+        let player = Player(library: library)
+        player.volume = 0; player.shuffle = false; player.repeatMode = .off
+        player.play(ids, at: 2)
+        player.shuffle = true
+        try await wait("audio") { player.elapsed > 0.1 }
+        player.seek(to: 8)
+        try await wait("seek") { player.elapsed >= 8 }
+        player.pause()
+        try player.save()
+
+        let restored = Player(library: try Library(path: library.path))
+        restored.volume = 0
+        XCTAssertFalse(restored.isPlaying)
+        XCTAssertEqual(restored.queue.items, player.queue.items)
+        XCTAssertEqual(restored.track?.id, ids[2])
+        XCTAssertEqual(restored.elapsed, player.elapsed, accuracy: 0.01)
+        restored.seek(to: 12)  // moving the slider before pressing Play
+        XCTAssertEqual(restored.elapsed, 12)
+        restored.toggle()
+        try await wait("resume at 12 seconds") { restored.elapsed > 12.1 }
+        XCTAssertLessThan(restored.elapsed, 15)
+        restored.shuffle = false
+        XCTAssertEqual(restored.queue.items, ids)
+        restored.pause()
+
+        for bad in ["nonsense", #"{"queue":{"items":[1],"cursor":5},"position":0}"#, #"{"queue":{"items":[1,2],"cursor":0,"order":[0]},"position":0}"#] {
+            try library.savePlayback(bad)
+            XCTAssertNil(Player(library: library).track, bad)
+        }
+    }
+
+    func testAddButtonsAreOffDuringAScan() async throws {
+        _ = NSApplication.shared
+        try makeWAV("a.wav")
+        let app = try AppController(libraryPath: library.path)
+        app.showWindow()
+        func addButton() throws -> NSButton {
+            try XCTUnwrap(app.window?.window?.contentView?.subviews.compactMap { $0 as? NSButton }.first { $0.accessibilityLabel() == "Add folder" })
+        }
+        XCTAssertTrue(try addButton().isEnabled)
+        app.add([music])
+        XCTAssertFalse(try addButton().isEnabled)
+        try await wait("scan") { !app.isImporting }
+        XCTAssertTrue(try addButton().isEnabled)
+        app.window?.window?.close()
+        try await wait("window release") { app.window == nil }
+    }
+
+    func testClickingAnywhereElseLeavesTheSearchBar() async throws {
+        _ = NSApplication.shared
+        for i in 1...3 { try makeWAV("\(i).wav") }
+        try await scan([music])
+        let app = try AppController(libraryPath: library.path)
+        app.showWindow()
+        let window = try XCTUnwrap(app.window?.window), content = try XCTUnwrap(window.contentView)
+        content.layoutSubtreeIfNeeded()
+        func click(_ point: NSPoint) throws {
+            func event(_ type: NSEvent.EventType) throws -> NSEvent {
+                try XCTUnwrap(NSEvent.mouseEvent(with: type, location: point, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                                                 windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1))
+            }
+            window.postEvent(try event(.leftMouseUp), atStart: false)  // ends the tracking loop that mouse-down starts
+            window.sendEvent(try event(.leftMouseDown))
+        }
+        func center(_ view: NSView) -> NSPoint { view.convert(NSPoint(x: view.bounds.midX, y: view.bounds.midY), to: nil) }
+        let search = try XCTUnwrap(content.subviews.compactMap { $0 as? NSTextField }.first)
+        let shuffle = try XCTUnwrap(content.subviews.first { $0.accessibilityLabel() == "Shuffle" })
+        let scroll = try XCTUnwrap(content.subviews.compactMap { $0 as? NSScrollView }.first)
+        let row = scroll.convert(NSPoint(x: 100, y: 10), to: nil), below = scroll.convert(NSPoint(x: 100, y: 200), to: nil)
+        for (name, point) in [("song", row), ("space under the songs", below), ("button", center(shuffle)), ("background", NSPoint(x: 300, y: 5))] {
+            app.window?.focusSearch()
+            XCTAssertNotNil(search.currentEditor(), name)
+            try click(point)
+            XCTAssertNil(search.currentEditor(), "still typing after clicking the \(name)")
+            XCTAssertTrue(window.firstResponder is TrackTable, name)
+        }
+        app.window?.focusSearch()
+        try click(center(search))
+        XCTAssertNotNil(search.currentEditor(), "clicking the search bar itself keeps typing")
+        window.close()
+        try await wait("window release") { app.window == nil }
     }
 
     func testEveryAdvertisedFormatImportsAndPlays() async throws {
@@ -222,7 +369,7 @@ final class PlayerTests: TemporaryLibraryTest {
         let tracks = try all()
         XCTAssertEqual(tracks.count, 5)
         let player = Player(library: library)
-        player.volume = 0; player.shuffle = false
+        player.volume = 0; player.shuffle = false; player.repeatMode = .off
         for track in tracks {
             player.play([track.id], at: 0)
             try await wait(track.title) { player.elapsed > 0.1 }
@@ -256,7 +403,7 @@ final class PlayerTests: TemporaryLibraryTest {
         }
         app.library.invalidate()
         app.window?.libraryChanged()
-        app.player.volume = 0; app.player.shuffle = true
+        app.player.volume = 0; app.player.shuffle = true; app.player.repeatMode = .off
         let ids = try app.library.ids(matching: "", sort: .artist)
         for (name, i) in [("latin", 2), ("japanese", 4), ("korean", 5)] {
             app.player.play(ids, at: try XCTUnwrap(ids.firstIndex(of: Int64(i))))
@@ -265,7 +412,9 @@ final class PlayerTests: TemporaryLibraryTest {
             try await wait("seek") { app.player.elapsed >= 80 }
             app.window?.refresh()
             try snapshot(name)
+            app.window?.cycleRepeat()
         }
+        XCTAssertEqual(app.player.repeatMode, .off, "three presses go all the way round")
         app.window?.showQueue()
         try snapshot("queue")
         func cells(_ view: NSView) -> [TrackCell] { (view as? TrackCell).map { [$0] } ?? view.subviews.flatMap(cells) }

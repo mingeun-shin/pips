@@ -3,15 +3,25 @@
 Pips is an offline macOS player for music files you already have. It draws its titles, icons and sliders as white dots on black.
 It reads your music files and never copies, moves, retags or deletes them.
 
-## Build
+## Run
 
 You need Xcode and macOS 14 or later.
 
-    ./build.sh                     # creates build/Pips.app
-    swift test                     # runs the tests
-    SNAPSHOT_DIR=/tmp swift test   # also saves pictures of the window
+    git clone https://github.com/mingeun-shin/pips.git
+    cd pips
+    ./build.sh             # creates build/Pips.app
+    open build/Pips.app
+
+The first time, click **+ Add folder** and choose a folder of music. Double-click a song to play it.
+
+To keep Pips, drag `build/Pips.app` into your Applications folder. After that, open it like any other app.
 
 macOS may ask for folder access again after a rebuild. To avoid that, set `SIGN_ID` to your signing identity.
+
+## Test
+
+    swift test                     # runs the tests
+    SNAPSHOT_DIR=/tmp swift test   # also saves pictures of the window
 
 ## Use
 
@@ -20,6 +30,7 @@ macOS may ask for folder access again after a rebuild. To avoid that, set `SIGN_
 | Space | Play or pause |
 | Return | Play the selected row |
 | S | Turn shuffle on or off |
+| R | Change repeat: off, all, one |
 | / or ⌘F | Search |
 | Escape | Clear the search |
 | ⌘→ and ⌘← | Next and previous |
@@ -36,6 +47,10 @@ The music keeps playing when you close the window. Click the Dock icon to reopen
 
 When you turn shuffle on, the current song keeps playing and Pips shuffles the rest of the queue after it.
 When you turn shuffle off, the queue returns to its original order.
+
+Repeat all starts the queue again after the last song. With shuffle on, each lap gets a new order. Repeat one plays the same song until you change it.
+
+When you quit, Pips remembers the queue, the song and your place in it. It opens paused, so press Space to continue.
 
 Pips plays MP3, M4A (AAC and Apple Lossless), FLAC, WAV and AIFF files.
 

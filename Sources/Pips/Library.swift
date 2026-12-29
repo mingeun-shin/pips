@@ -105,6 +105,8 @@ final class Library {
         try db.run("PRAGMA user_version") { version = $0.int(0) }
         guard version <= 1 else { throw DatabaseError(message: "This library was made by a newer version of the player.") }
         if version == 0 { try createSchema() }
+        // Kept beside the tracks because the queue refers to their IDs. Older versions ignore this table.
+        try db.run("CREATE TABLE IF NOT EXISTS playback(id INTEGER PRIMARY KEY CHECK(id=1), state TEXT NOT NULL)")
     }
 
     private func createSchema() throws {
@@ -156,6 +158,14 @@ final class Library {
                           mtime: $0.double(9), available: $0.int(10) != 0)
         }
         return track
+    }
+
+    func savePlayback(_ state: String) throws { try db.run("INSERT OR REPLACE INTO playback VALUES(1,?)", [state]) }
+
+    func savedPlayback() throws -> String? {
+        var state: String?
+        try db.run("SELECT state FROM playback") { state = $0.string(0) }
+        return state
     }
 
     func sources() throws -> [String] {

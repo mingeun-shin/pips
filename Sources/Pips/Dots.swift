@@ -82,6 +82,9 @@ struct DotPattern {
     static let previous = DotPattern(["#.....#", "#....##", "#...###", "#..####", "#...###", "#....##", "#.....#"])
     static let shuffle = DotPattern([".......#.", "##...####", "..#.#..#.", "...#.....", "..#.#..#.", "##...####", ".......#."])
 
+    static let repeatAll = DotPattern(["......#..", ".#######.", "#.....#..", "#.......#", "..#.....#", ".#######.", "..#......"])
+    static let repeatOne = DotPattern(["......#..", ".##.#.##.", "#...#.#..", "#...#...#", "..#.#...#", ".##.#.##.", "..#......"])
+
     /// Classic 5x7 column font, ASCII 32-126. Lowercase is never drawn, so those slots are blank.
     private static let font: [[UInt8]] = {
         let head: [UInt8] = [

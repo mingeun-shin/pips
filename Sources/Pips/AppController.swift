@@ -7,6 +7,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuItemValidation
     var browse = BrowseState()
     private(set) var window: MainWindow?
     private var importTask: Task<Void, Never>?
+    var isImporting: Bool { importTask != nil }
     private var importProgress: Importer.Progress?
     private var message: String?
     private(set) var failures: [String] = []
@@ -37,6 +38,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuItemValidation
     /// Waits for the import to finish the batch it is writing before quitting.
     func applicationShouldTerminate(_ app: NSApplication) -> NSApplication.TerminateReply {
         player.pause()
+        do { try player.save() } catch { NSLog("Pips could not save the queue: %@", error.localizedDescription) }
         guard let importTask else { return .terminateNow }
         importTask.cancel()
         Task { await importTask.value; app.reply(toApplicationShouldTerminate: true) }
@@ -209,7 +211,8 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuItemValidation
                       ("Copy", #selector(NSText.copy(_:)), "c"), ("Paste", #selector(NSText.paste(_:)), "v"),
                       ("Select All", #selector(NSText.selectAll(_:)), "a"), nil, ("Find", #selector(MainWindow.focusSearch), "f")])
         menu("Playback", [("Play or Pause", #selector(MainWindow.togglePlay), "p"), ("Next", #selector(MainWindow.nextTrack), right),
-                          ("Previous", #selector(MainWindow.previousTrack), left), ("Shuffle", #selector(MainWindow.toggleShuffle), "s"), nil,
+                          ("Previous", #selector(MainWindow.previousTrack), left), ("Shuffle", #selector(MainWindow.toggleShuffle), "s"),
+                          ("Repeat", #selector(MainWindow.cycleRepeat), "R"), nil,
                           ("Volume Up", #selector(volumeUp), up), ("Volume Down", #selector(volumeDown), down), nil,
                           ("Play Next", #selector(MainWindow.playNext), "\r"), ("Add to Queue", #selector(MainWindow.addToQueue), "e"),
                           ("Remove from Queue", #selector(MainWindow.removeFromQueue), ""), ("Clear Upcoming", #selector(MainWindow.clearUpcoming), "")])

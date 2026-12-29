@@ -2,6 +2,10 @@ import AVFoundation
 import CoreAudio
 import MediaPlayer
 
+enum RepeatMode: String, CaseIterable {
+    case off, all, one
+}
+
 /// One AVPlayer with one item at a time. Knows nothing about windows.
 @MainActor
 final class Player {
@@ -15,6 +19,9 @@ final class Player {
     private(set) var isPlaying = false
     private(set) var errors: [Int64: String] = [:]
     private var reachedEnd = false
+    /// Where a restored track will start. Its file stays closed until the listener presses Play.
+    private var startAt = 0.0
+    private var failuresInARow = 0
     var onChange: () -> Void = {}
 
     var shuffle = UserDefaults.standard.bool(forKey: "shuffle") {
@@ -24,6 +31,15 @@ final class Player {
             changed()
         }
     }
+
+    var repeatMode = RepeatMode(rawValue: UserDefaults.standard.string(forKey: "repeat") ?? "") ?? .off {
+        didSet {
+            UserDefaults.standard.set(repeatMode.rawValue, forKey: "repeat")
+            changed()
+        }
+    }
+
+    var canGoNext: Bool { queue.hasNext || (repeatMode == .all && queue.current != nil) }
 
     var volume: Float {
         get { av.volume }
@@ -35,6 +51,7 @@ final class Player {
     }
 
     var elapsed: Double {
+        guard av.currentItem != nil else { return startAt }
         let seconds = av.currentTime().seconds
         return track != nil && seconds.isFinite ? max(seconds, 0) : 0
     }
@@ -52,6 +69,33 @@ final class Player {
         av.allowsExternalPlayback = false
         installMediaCommands()
         watchOutputDevice()
+        restore()
+    }
+
+    // MARK: Saved queue
+
+    private struct Saved: Codable {
+        var queue: Queue
+        var position: Double
+    }
+
+    // shortcut: saved only on quit, so a crash brings back the previous session. Save on track changes if that matters.
+    func save() throws {
+        var saved = Saved(queue: queue, position: elapsed)
+        if reachedEnd {
+            saved.queue.restart()
+            saved.position = 0
+        }
+        try library.savePlayback(String(decoding: JSONEncoder().encode(saved), as: UTF8.self))
+    }
+
+    /// Comes back paused. An unreadable queue is ignored, because it must never stop the app from opening.
+    private func restore() {
+        guard let state = try? library.savedPlayback(), let saved = try? JSONDecoder().decode(Saved.self, from: Data(state.utf8)),
+              saved.queue.isValid else { return }
+        queue = saved.queue
+        track = queue.current.flatMap(library.track)
+        startAt = saved.position
     }
 
     // MARK: Transport
@@ -72,7 +116,7 @@ final class Player {
     func resume() {
         guard queue.current != nil else { return }
         if reachedEnd { queue.restart() }
-        if reachedEnd || av.currentItem == nil { return load() }
+        if reachedEnd || av.currentItem == nil { return load(at: startAt) }
         isPlaying = true
         av.play()
         changed()
@@ -84,16 +128,26 @@ final class Player {
         changed()
     }
 
-    func next() { if queue.advance() { load() } }
+    func next() { if advance() { load() } }
+
+    private func advance() -> Bool {
+        guard canGoNext else { return false }
+        if !queue.advance() { queue.startNextLap() }
+        return true
+    }
 
     func previous() {
         if elapsed <= PlayerDefaults.previousRestartsAfter, queue.goBack() { load() } else { seek(to: 0) }
     }
 
     func seek(to seconds: Double) {
-        guard av.currentItem != nil else { return }
+        guard track != nil else { return }
         reachedEnd = false
         let target = min(max(seconds, 0), duration)
+        guard av.currentItem != nil else {
+            startAt = target
+            return changed()
+        }
         av.seek(to: CMTime(seconds: target, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero) { [weak self] _ in
             DispatchQueue.main.async { self?.changed() }
         }
@@ -113,8 +167,10 @@ final class Player {
 
     // MARK: Loading
 
-    private func load() {
+    private func load(at start: Double = 0, afterFailure: Bool = false) {
         guard let id = queue.current else { return }
+        if !afterFailure { failuresInARow = 0 }
+        startAt = 0
         detach()
         reachedEnd = false
         isPlaying = true
@@ -142,6 +198,7 @@ final class Player {
             },
         ]
         av.replaceCurrentItem(with: item)
+        if start > 0 { seek(to: start) }
         av.play()
         changed()
     }
@@ -153,7 +210,7 @@ final class Player {
     }
 
     private func finished() {
-        if queue.advance() { load() } else { stop() }
+        if repeatMode == .one || advance() { load() } else { stop() }
     }
 
     private func stop() {
@@ -165,11 +222,13 @@ final class Player {
         guard let id = queue.current else { return }
         errors[id] = reason
         detach()
-        guard queue.hasNext else { return stop() }
+        failuresInARow += 1
+        // Two laps of failures, because reshuffling can put the only playable track last in the second one.
+        guard canGoNext, failuresInARow < queue.items.count * 2 else { return stop() }
         changed()
         // Next run-loop turn, so a long run of missing files cannot overflow the stack or freeze the window.
         DispatchQueue.main.async { [self] in
-            if queue.current == id, isPlaying, queue.advance() { load() }
+            if queue.current == id, isPlaying, advance() { load(afterFailure: true) }
         }
     }
 
@@ -192,7 +251,7 @@ final class Player {
             MPNowPlayingInfoPropertyPlaybackRate: isPlaying ? 1.0 : 0.0,
         ]
         center.playbackState = isPlaying ? .playing : .paused
-        MPRemoteCommandCenter.shared().nextTrackCommand.isEnabled = queue.hasNext
+        MPRemoteCommandCenter.shared().nextTrackCommand.isEnabled = canGoNext
     }
 
     private func installMediaCommands() {
