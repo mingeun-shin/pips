@@ -53,6 +53,10 @@ Repeat all starts the queue again after the last song. With shuffle on, each lap
 When you quit, Pips remembers the queue, the song and your place in it. It opens paused, so press Space to continue.
 
 Pips plays MP3, M4A (AAC and Apple Lossless), FLAC, WAV and AIFF files.
+Songs follow each other without a gap. While a song plays, a small label shows its quality: bit depth and sample rate for
+lossless files (`FLAC 24/192`), bitrate for the rest (`MP3 320K`).
+
+Pips plays through your Mac's current output settings. It does not change the output's sample rate to match the file.
 
 Search matches the start of words in the title, artist and album. Japanese and Chinese text has no spaces, so Pips treats
 each run of characters as one word. Search for it from its first character.

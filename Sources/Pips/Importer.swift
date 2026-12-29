@@ -125,13 +125,38 @@ struct Importer {
                      disc: 0, number: leadingNumber(tag(kAFInfoDictionary_TrackNumber)), duration: duration, size: 0, mtime: 0)
     }
 
+    /// "FLAC 24/192" for lossless files, "MP3 320K" for the rest.
+    static func readQuality(_ path: String) -> String? {
+        var file: AudioFileID?
+        guard AudioFileOpenURL(URL(fileURLWithPath: path) as CFURL, .readPermission, 0, &file) == noErr, let file else { return nil }
+        defer { AudioFileClose(file) }
+        var format = AudioStreamBasicDescription()
+        var size = UInt32(MemoryLayout.size(ofValue: format))
+        guard AudioFileGetProperty(file, kAudioFilePropertyDataFormat, &size, &format) == noErr else { return nil }
+        let name: String, bits: Int
+        switch format.mFormatID {
+        case kAudioFormatLinearPCM: (name, bits) = (path.lowercased().hasSuffix(".wav") ? "WAV" : "AIFF", Int(format.mBitsPerChannel))
+        case kAudioFormatFLAC, kAudioFormatAppleLossless:
+            // Both store the original bit depth as a code from 1 to 4.
+            let depths = [0, 16, 20, 24, 32], code = Int(format.mFormatFlags)
+            (name, bits) = (format.mFormatID == kAudioFormatFLAC ? "FLAC" : "ALAC", depths.indices.contains(code) ? depths[code] : 0)
+        case kAudioFormatMPEGLayer3: (name, bits) = ("MP3", 0)
+        default: (name, bits) = ("AAC", 0)
+        }
+        if bits > 0 { return "\(name) \(bits)/" + String(format: "%g", format.mSampleRate / 1000) }
+        var rate: UInt32 = 0
+        size = 4
+        guard AudioFileGetProperty(file, kAudioFilePropertyBitRate, &size, &rate) == noErr, rate > 0 else { return name }
+        return "\(name) \((Double(rate) / 1000).rounded().formatted(.number.grouping(.never)))K"
+    }
+
     static func leadingNumber(_ text: String?) -> Int { Int((text ?? "").prefix { $0.isASCII && $0.isNumber }) ?? 0 }
 
     private static func readDisc(_ path: String) async -> Int {
         guard let items = try? await AVURLAsset(url: URL(fileURLWithPath: path)).load(.metadata) else { return 0 }
         for item in items {
             guard let id = item.identifier else { continue }
-            if id == .id3MetadataPartOfASet || id.rawValue.hasSuffix("TPA") {
+            if id == .id3MetadataPartOfASet || id.rawValue.hasSuffix("TPA") || id.rawValue.uppercased() == "VORB/DISCNUMBER" {
                 return leadingNumber(try? await item.load(.stringValue))
             }
             if id == .iTunesMetadataDiscNumber, let data = try? await item.load(.dataValue), data.count >= 4 {

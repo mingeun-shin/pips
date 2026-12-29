@@ -130,6 +130,28 @@ final class LibraryTests: TemporaryLibraryTest {
         XCTAssertEqual(try all("b").first?.available, true)
     }
 
+    func testFLACDiscNumberIsRead() async throws {
+        let wav = try makeWAV("source.wav", seconds: 3), flac = music + "/x.flac"
+        let process = try Process.run(URL(fileURLWithPath: "/usr/bin/afconvert"), arguments: ["-f", "flac", "-d", "flac", wav, flac])
+        process.waitUntilExit()
+        var data = try Data(contentsOf: URL(fileURLWithPath: flac))
+        func length(_ n: Int) -> Data { withUnsafeBytes(of: UInt32(n).littleEndian) { Data($0) } }
+        var tags = length(0) + length(2)
+        for tag in ["TRACKNUMBER=7", "discnumber=2/3"] { tags += length(tag.utf8.count) + Data(tag.utf8) }
+        // Keep "fLaC" and the 38-byte stream header, and replace every other header block with the tags.
+        var audio = 4, isLast = false
+        while !isLast {
+            isLast = data[audio] & 0x80 != 0
+            audio += 4 + (Int(data[audio + 1]) << 16 | Int(data[audio + 2]) << 8 | Int(data[audio + 3]))
+        }
+        data.replaceSubrange(42..<audio, with: Data([0x84, 0, 0, UInt8(tags.count)]) + tags)
+        data[4] &= 0x7F
+        try data.write(to: URL(fileURLWithPath: flac))
+        try await scan([flac])
+        let track = try XCTUnwrap(all("x").first)
+        XCTAssertEqual([track.disc, track.number], [2, 7])
+    }
+
     func testDisconnectedFolderAndCancelledScanEraseNothing() async throws {
         try makeWAV("a.wav"); try library.addSource(music); try await scan([music])
         let id = try all()[0].id
@@ -239,16 +261,16 @@ final class PlayerTests: TemporaryLibraryTest {
         let player = Player(library: library)
         player.volume = 0; player.shuffle = false
         let ids = try all().map(\.id)
-        var played: [Int64] = []
-        player.onChange = { if player.elapsed == 0, player.isPlaying, let id = player.track?.id { played.append(id) } }
         player.repeatMode = .all
         player.play(ids, at: 1)
         try await wait("wrap to the first track") { player.track?.id == ids[0] }
         player.repeatMode = .one
         try await wait("audio") { player.elapsed > 0.2 }
-        played = []
-        try await wait("same track again") { !played.isEmpty }
-        XCTAssertEqual(played.first, ids[0])
+        for _ in 1...2 {
+            try await wait("near the end") { player.elapsed > 0.2 }
+            try await wait("start again") { player.elapsed < 0.2 }
+            XCTAssertEqual(player.track?.id, ids[0])
+        }
         XCTAssertTrue(player.isPlaying)
         player.next()  // Next still leaves the repeated track
         XCTAssertEqual(player.track?.id, ids[1])
@@ -358,6 +380,60 @@ final class PlayerTests: TemporaryLibraryTest {
         try await wait("window release") { app.window == nil }
     }
 
+    /// When the track started, on the system clock, worked out from its position partway through.
+    private func startTime(of player: Player) -> Double {
+        while true {
+            let before = ProcessInfo.processInfo.systemUptime, elapsed = player.elapsed
+            // A pause between the two readings would look like a gap, so read again.
+            if ProcessInfo.processInfo.systemUptime - before < 0.002 { return before - elapsed }
+        }
+    }
+
+    func testTracksJoinWithoutAGap() async throws {
+        for i in 1...3 { try makeWAV("\(i).wav", seconds: 1.5) }
+        try await scan([music])
+        let player = Player(library: library)
+        player.volume = 0; player.shuffle = false; player.repeatMode = .off
+        let ids = try all().map(\.id)
+        player.play(ids, at: 0)
+        var starts: [Double] = []
+        for id in ids {
+            try await wait("track \(id)") { player.track?.id == id && player.elapsed > 0.5 }
+            starts.append(startTime(of: player))
+        }
+        // Loading each track only after the last one ended took 50 to 140 ms.
+        XCTAssertEqual(starts[1] - starts[0], 1.5, accuracy: 0.02)
+        XCTAssertEqual(starts[2] - starts[1], 1.5, accuracy: 0.02)
+        try await wait("end") { !player.isPlaying }
+        XCTAssertEqual(player.track?.id, ids[2])
+    }
+
+    func testChangesAfterTheNextTrackIsReadyStillCount() async throws {
+        for i in 1...4 { try makeWAV("\(i).wav", seconds: 1.5) }
+        try await scan([music])
+        let player = Player(library: library)
+        player.volume = 0; player.shuffle = false; player.repeatMode = .off
+        let ids = try all().map(\.id)
+        func plays(_ id: Int64, after change: () -> Void) async throws {
+            player.play([ids[0], ids[1]], at: 0)
+            try await wait("audio") { player.elapsed > 0.5 }
+            change()
+            try await wait("next track") { player.elapsed < 0.4 }
+            try await wait("track \(id)") { player.track?.id == id && player.elapsed > 0.2 }
+        }
+        try await plays(ids[2]) { player.playNext([ids[2]]) }
+        try await plays(ids[3]) { player.addToQueue([ids[3]]); player.removeFromQueue([1]) }
+        try await plays(ids[0]) { player.repeatMode = .one }
+        player.repeatMode = .off
+        try await plays(ids[0]) { player.repeatMode = .all; player.clearUpcoming() }
+        player.repeatMode = .off
+        player.play([ids[0], ids[1]], at: 0)
+        try await wait("audio") { player.elapsed > 0.5 }
+        player.clearUpcoming()
+        try await wait("stop") { !player.isPlaying }
+        XCTAssertEqual(player.track?.id, ids[0])
+    }
+
     func testEveryAdvertisedFormatImportsAndPlays() async throws {
         let wav = try makeWAV("source.wav", seconds: 3)
         for (name, args) in [("aac.m4a", ["-f", "m4af", "-d", "aac"]), ("alac.m4a", ["-f", "m4af", "-d", "alac"]),
@@ -374,6 +450,8 @@ final class PlayerTests: TemporaryLibraryTest {
             player.play([track.id], at: 0)
             try await wait(track.title) { player.elapsed > 0.1 }
             XCTAssertNil(player.errors[track.id], track.title)
+            let labels = ["aac": "AAC", "alac": "ALAC 16/8", "x": track.path.hasSuffix("flac") ? "FLAC 16/8" : "AIFF 16/8", "source": "WAV 16/8"]
+            XCTAssertTrue(player.quality?.hasPrefix(try XCTUnwrap(labels[track.title])) == true, "\(track.title): \(player.quality ?? "none")")
         }
         player.pause()
     }

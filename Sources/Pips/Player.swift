@@ -6,16 +6,21 @@ enum RepeatMode: String, CaseIterable {
     case off, all, one
 }
 
-/// One AVPlayer with one item at a time. Knows nothing about windows.
+/// Plays one item and keeps the next one ready behind it, so tracks join without a gap. Knows nothing about windows.
 @MainActor
 final class Player {
-    private let av = AVPlayer()
+    private let av = AVQueuePlayer()
+    /// The item being heard. AVQueuePlayer moves on slightly before it says so, so this is tracked here.
+    private var item: AVPlayerItem?
+    /// The item waiting behind the current one, and the queue as it will be once that item starts.
+    private var upcoming: (item: AVPlayerItem, queue: Queue)?
     private let library: Library
     private var statusObserver: NSKeyValueObservation?
     private var endObservers: [NSObjectProtocol] = []
     private var outputDevice = Player.defaultOutput()
     private(set) var queue = Queue()
     private(set) var track: Track?
+    private(set) var quality: String?
     private(set) var isPlaying = false
     private(set) var errors: [Int64: String] = [:]
     private var reachedEnd = false
@@ -28,6 +33,7 @@ final class Player {
         didSet {
             UserDefaults.standard.set(shuffle, forKey: "shuffle")
             queue.setShuffled(shuffle)
+            prepareNext()
             changed()
         }
     }
@@ -35,6 +41,7 @@ final class Player {
     var repeatMode = RepeatMode(rawValue: UserDefaults.standard.string(forKey: "repeat") ?? "") ?? .off {
         didSet {
             UserDefaults.standard.set(repeatMode.rawValue, forKey: "repeat")
+            prepareNext()
             changed()
         }
     }
@@ -51,14 +58,14 @@ final class Player {
     }
 
     var elapsed: Double {
-        guard av.currentItem != nil else { return startAt }
-        let seconds = av.currentTime().seconds
+        guard let item else { return startAt }
+        let seconds = item.currentTime().seconds
         return track != nil && seconds.isFinite ? max(seconds, 0) : 0
     }
 
     /// Prefers the opened file's own duration over the estimate stored at import.
     var duration: Double {
-        if let seconds = av.currentItem?.duration.seconds, seconds.isFinite, seconds > 0 { return seconds }
+        if let seconds = item?.duration.seconds, seconds.isFinite, seconds > 0 { return seconds }
         return track?.duration ?? 0
     }
 
@@ -116,7 +123,7 @@ final class Player {
     func resume() {
         guard queue.current != nil else { return }
         if reachedEnd { queue.restart() }
-        if reachedEnd || av.currentItem == nil { return load(at: startAt) }
+        if reachedEnd || item == nil { return load(at: startAt) }
         isPlaying = true
         av.play()
         changed()
@@ -132,8 +139,14 @@ final class Player {
 
     private func advance() -> Bool {
         guard canGoNext else { return false }
-        if !queue.advance() { queue.startNextLap() }
+        queue = following()
         return true
+    }
+
+    private func following() -> Queue {
+        var next = queue
+        if !next.advance() { next.startNextLap() }
+        return next
     }
 
     func previous() {
@@ -144,7 +157,7 @@ final class Player {
         guard track != nil else { return }
         reachedEnd = false
         let target = min(max(seconds, 0), duration)
-        guard av.currentItem != nil else {
+        guard item != nil else {
             startAt = target
             return changed()
         }
@@ -162,6 +175,7 @@ final class Player {
 
     private func queueEdited() {
         queue.setShuffled(shuffle)
+        prepareNext()
         changed()
     }
 
@@ -172,35 +186,67 @@ final class Player {
         if !afterFailure { failuresInARow = 0 }
         startAt = 0
         detach()
+        item = nil
+        upcoming = nil
+        av.removeAllItems()
         reachedEnd = false
         isPlaying = true
         track = library.track(id)
+        quality = nil
         guard let track, FileManager.default.fileExists(atPath: track.path) else {
-            av.replaceCurrentItem(with: nil)
             return fail("file not found")
         }
-        errors[id] = nil
         let item = AVPlayerItem(url: URL(fileURLWithPath: track.path))
+        av.insert(item, after: nil)
+        started(item)
+        if start > 0 { seek(to: start) }
+        av.play()
+        changed()
+    }
+
+    private func started(_ item: AVPlayerItem) {
+        self.item = item
+        av.actionAtItemEnd = .pause
+        guard let track else { return }
+        errors[track.id] = nil
+        quality = Importer.readQuality(track.path)
         // Each callback checks its item, so a late one from a skipped track is ignored.
-        statusObserver = item.observe(\.status) { [weak self] item, _ in
+        statusObserver = item.observe(\.status, options: .initial) { [weak self] item, _ in
             DispatchQueue.main.async {
-                guard let self, item === self.av.currentItem else { return }
-                if item.status == .failed { self.fail(item.error?.localizedDescription ?? "cannot be played") } else { self.changed() }
+                guard let self, item === self.item else { return }
+                switch item.status {
+                case .failed: self.fail(item.error?.localizedDescription ?? "cannot be played")
+                case .readyToPlay:
+                    self.prepareNext()
+                    self.changed()
+                default: break
+                }
             }
         }
         let center = NotificationCenter.default
         endObservers = [
             center.addObserver(forName: AVPlayerItem.didPlayToEndTimeNotification, object: item, queue: .main) { [weak self, weak item] _ in
-                MainActor.assumeIsolated { if let self, let item, item === self.av.currentItem { self.finished() } }
+                MainActor.assumeIsolated { if let self, let item, item === self.item { self.finished() } }
             },
             center.addObserver(forName: AVPlayerItem.failedToPlayToEndTimeNotification, object: item, queue: .main) { [weak self, weak item] _ in
-                MainActor.assumeIsolated { if let self, let item, item === self.av.currentItem { self.fail("stopped unexpectedly") } }
+                MainActor.assumeIsolated { if let self, let item, item === self.item { self.fail("stopped unexpectedly") } }
             },
         ]
-        av.replaceCurrentItem(with: item)
-        if start > 0 { seek(to: start) }
-        av.play()
-        changed()
+    }
+
+    /// Call whenever what comes next may have changed. A missing file is left for load() to report when its turn comes.
+    private func prepareNext() {
+        if let old = upcoming { av.remove(old.item) }
+        upcoming = nil
+        av.actionAtItemEnd = .pause
+        guard let item, item.status == .readyToPlay, !reachedEnd, repeatMode == .one || canGoNext else { return }
+        let next = repeatMode == .one ? queue : following()
+        guard let path = next.current.flatMap(library.track)?.path, FileManager.default.fileExists(atPath: path) else { return }
+        let nextItem = AVPlayerItem(url: URL(fileURLWithPath: path))
+        guard av.canInsert(nextItem, after: item) else { return }
+        av.insert(nextItem, after: item)
+        av.actionAtItemEnd = .advance
+        upcoming = (nextItem, next)
     }
 
     private func detach() {
@@ -210,7 +256,18 @@ final class Player {
     }
 
     private func finished() {
-        if repeatMode == .one || advance() { load() } else { stop() }
+        guard let next = upcoming, next.item.status != .failed else {
+            if repeatMode == .one || advance() { load() } else { stop() }
+            return
+        }
+        // The next item is already playing, so only the bookkeeping has to catch up.
+        detach()
+        upcoming = nil
+        failuresInARow = 0
+        queue = next.queue
+        track = queue.current.flatMap(library.track)
+        started(next.item)
+        changed()
     }
 
     private func stop() {

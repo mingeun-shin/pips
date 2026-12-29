@@ -89,6 +89,7 @@ final class OverlayScrollView: NSScrollView {
 /// Title, artist and time of the current track.
 final class NowPlayingView: NSView {
     var track: Track?
+    var quality: String?
     var time = ""
     override var isFlipped: Bool { true }
 
@@ -100,6 +101,9 @@ final class NowPlayingView: NSView {
         }
         DotPattern.drawText(track.title, in: NSRect(x: 0, y: 2, width: bounds.width - timeWidth, height: 22), pitch: 2.6, color: PlayerDefaults.bright)
         DotPattern.drawText(time, in: NSRect(x: 0, y: 4, width: bounds.width, height: 16), pitch: 2, color: PlayerDefaults.text, alignRight: true)
+        if let quality {
+            DotPattern.drawText(quality, in: NSRect(x: 0, y: 31, width: bounds.width, height: 11), pitch: 1.5, color: PlayerDefaults.dim, alignRight: true)
+        }
         let style = NSMutableParagraphStyle()
         style.lineBreakMode = .byTruncatingTail
         let detail = track.album.isEmpty ? track.artist : "\(track.artist) / \(track.album)"
@@ -109,7 +113,7 @@ final class NowPlayingView: NSView {
 
     override func isAccessibilityElement() -> Bool { true }
     override func accessibilityRole() -> NSAccessibility.Role? { .staticText }
-    override func accessibilityValue() -> Any? { track.map { "\($0.title), \($0.artist), \(time)" } ?? "Nothing playing" }
+    override func accessibilityValue() -> Any? { track.map { [$0.title, $0.artist, time, quality].compactMap { $0 }.joined(separator: ", ") } ?? "Nothing playing" }
 }
 
 final class RootView: NSView {
@@ -332,6 +336,7 @@ final class MainWindow: NSWindowController, NSWindowDelegate, NSTableViewDataSou
     private func updateTime() {
         let elapsed = player.elapsed, duration = player.duration
         nowPlaying.track = player.track
+        nowPlaying.quality = player.quality
         nowPlaying.time = "\(timeText(elapsed)) / \(timeText(duration))"
         nowPlaying.needsDisplay = true
         progress.isEnabled = player.track != nil
