@@ -3,8 +3,11 @@
 Pips is an offline macOS player for music files you already have. It draws its titles, icons and sliders as white dots on black.
 It reads your music files and never copies, moves, retags or deletes them.
 
-**Private by design.** Pips collects no data and never connects to the internet. It only looks in the folders and files you add,
-and it never changes your music. macOS may ask you to allow folder access again after an update.
+Pips shows your whole library in one list. It uses less than 40 MB of memory while playing, even with 100,000 songs.
+[Measurements](#measurements) compares it with other players.
+
+Pips collects no data and never connects to the internet. It only looks in the folders and files you add.
+macOS may ask you to allow folder access again after an update.
 
 ## Download
 
@@ -18,7 +21,7 @@ You need macOS 14 or later. Pips runs on Apple silicon and Intel Macs.
 4. In Pips, click **+ Add folder** and choose a folder of music. If macOS asks for access to the folder, click **Allow**.
 5. Double-click a song to play it.
 
-You only do steps 2 and 3 once for each version you download.
+Do steps 2 and 3 once for each version you download.
 
 ## Add and remove music
 
@@ -80,8 +83,9 @@ or the bitrate of any other file (`MP3 320K`). Pips does not change your Mac's o
 The Folders tab shows your music the way it is arranged in Finder, in the same name order. A folder of songs works like a playlist:
 add, remove or rename files in Finder, and Pips picks up the changes the next time it opens or when you press ⌘R.
 
-Double-click a folder to open it. Pips remembers your place in each folder until you quit. Double-click a song to play it and the songs next to it. **PLAY ALL** plays the open folder and
-everything in its subfolders. Right-click a folder to play it, play it next or add it to the queue.
+Double-click a folder to open it. Pips remembers your place in each folder until you quit.
+Double-click a song to play it and the other songs in its folder. **PLAY ALL** plays the open folder and everything in its subfolders.
+Right-click a folder to play it, play it next or add it to the queue.
 Songs that you added one by one are listed under your added folders.
 
 ## Search
@@ -125,7 +129,24 @@ Each app was open with nothing playing. Each number is the median of three launc
 | Memory | 23 MB | 102 MB | 863 MB |
 | App size | 912 KB | 65 MB | 438 MB |
 
-Spotify also streams music, which Pips does not do. I did not measure the other apps during playback.
+Spotify also streams music, which Pips does not do. I did not measure Apple Music or Spotify during playback.
+
+### Memory compared with other local players
+
+I compared Pips 0.4 with [Crate](https://github.com/CassetteTapeCrackle/crate-player) (built from commit `1ed9852`) and
+[Petrichor](https://github.com/kushalpandya/Petrichor) 1.7.3 on 29 December 2026.
+
+| | Pips | Crate | Petrichor |
+| --- | ---: | ---: | ---: |
+| Idle, 108 songs | 20-21 MB | 33-36 MB | 51-52 MB |
+| Idle, 10,000 songs | 22 MB | 75-81 MB | 58-168 MB |
+| Idle, 100,000 songs | 28 MB | 358-360 MB | 54-991 MB |
+| Playing, 100,000 songs | 35 MB | 356 MB | 1,065 MB |
+
+The idle rows show the lowest and highest of three launches, measured at least 25 seconds after opening. Petrichor's idle memory varied between launches,
+and I did not find out why. The playing row comes from one session of 45 seconds with all three apps playing at the same time.
+
+I made the test library for this comparison. Its MP3s have tags and album covers, but almost all of them are 3 seconds of silence. Results with real music may differ.
 
 ### Pips on its own
 
@@ -139,7 +160,8 @@ Spotify also streams music, which Pips does not do. I did not measure the other 
 | Import of 108 MP3s | 0.2 s | median of 5 runs, slowest 0.8 s |
 | CPU while playing, window closed | 1.1% of one core | median of 3 runs of 25 seconds |
 
-The playback numbers come from a small test program that runs the same code as the app. A bare AVPlayer used 0.97% of one core on the same MP3. I have not measured battery use or sessions longer than a minute.
+The playback numbers in this table come from a small test program that runs the same code as the app.
+A program that only runs Apple's AVPlayer used 0.97% of one core on the same MP3. I have not measured battery use or sessions longer than a minute.
 
 ## Copyright
 
