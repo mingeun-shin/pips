@@ -95,8 +95,8 @@ Songs that you added one by one are listed under your added folders.
 In the Library, search covers every song. In the Folders tab, it covers only the open folder and its subfolders. Each tab keeps its own search.
 Press ← or Escape to leave the results.
 
-Search matches the start of words in the title, artist and album. Japanese and Chinese text has no spaces, so Pips treats
-each run of characters as one word. Search for it from its first character.
+Search matches the start of words in the title, artist and album. Japanese, Chinese and Korean text matches anywhere, even inside a word:
+`東京` finds `夜の東京`, and `사랑` finds `첫사랑`.
 
 ## Build from source
 
@@ -121,7 +121,7 @@ Pips stores its library in `~/Library/Application Support/Pips`. Set `PIPS_DATA`
 ## Measurements
 
 I took these on 28 December 2026 on an M1 Pro with 16 GB of memory, running macOS 27.0.1. Pips was a release build.
-I measured the idle memory of Pips again on 29 December 2026 for version 0.4, and its app size for version 0.6.
+I measured the idle memory of Pips again on 29 December 2026 for version 0.4, and its app size for version 0.7.
 Memory is the physical footprint that the macOS `footprint` command reports, added up across all of an app's processes.
 The app size is for a build made on that Mac. The download is larger because it also contains the Intel version.
 
@@ -132,7 +132,7 @@ Each app was open with nothing playing. Each number is the median of three launc
 | | Pips | Apple Music 1.7 | Spotify 1.3.14 |
 | --- | ---: | ---: | ---: |
 | Memory | 23 MB | 102 MB | 863 MB |
-| App size | 920 KB | 65 MB | 438 MB |
+| App size | 940 KB | 65 MB | 438 MB |
 
 Spotify also streams music, which Pips does not do. I did not measure Apple Music or Spotify during playback.
 
