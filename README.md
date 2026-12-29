@@ -121,7 +121,7 @@ Pips stores its library in `~/Library/Application Support/Pips`. Set `PIPS_DATA`
 ## Measurements
 
 I took these on 28 December 2026 on an M1 Pro with 16 GB of memory, running macOS 27.0.1. Pips was a release build.
-I measured the idle memory of Pips again on 29 December 2026 for version 0.4, and its app size for version 0.5.
+I measured the idle memory of Pips again on 29 December 2026 for version 0.4, and its app size for version 0.6.
 Memory is the physical footprint that the macOS `footprint` command reports, added up across all of an app's processes.
 The app size is for a build made on that Mac. The download is larger because it also contains the Intel version.
 
