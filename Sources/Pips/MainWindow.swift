@@ -513,7 +513,8 @@ final class MainWindow: NSWindowController, NSWindowDelegate, NSTableViewDataSou
     private func contextMenu() -> NSMenu {
         let menu = NSMenu()
         for (title, action) in [("Play Next", #selector(playNext)), ("Add to Queue", #selector(addToQueue)),
-                                ("Remove from Queue", #selector(removeFromQueue)), ("Clear Upcoming", #selector(clearUpcoming))] {
+                                ("Remove from Queue", #selector(removeFromQueue)), ("Clear Upcoming", #selector(clearUpcoming)),
+                                ("Remove from Library…", #selector(removeFromLibrary))] {
             menu.addItem(withTitle: title, action: action, keyEquivalent: "").target = self
         }
         return menu
@@ -535,6 +536,7 @@ final class MainWindow: NSWindowController, NSWindowDelegate, NSTableViewDataSou
         player.removeFromQueue(rows)
     }
     @objc func clearUpcoming() { player.clearUpcoming() }
+    @objc func removeFromLibrary() { app.removeSongs(targetRows.map { ids[$0] }) }
 
     func validateMenuItem(_ item: NSMenuItem) -> Bool {
         // Command-arrows move the insertion point while typing.
@@ -545,6 +547,7 @@ final class MainWindow: NSWindowController, NSWindowDelegate, NSTableViewDataSou
         case #selector(playNext), #selector(addToQueue): return !targetRows.isEmpty
         case #selector(removeFromQueue): return app.browse.showsQueue && targetRows.contains { $0 != player.queue.cursor }
         case #selector(clearUpcoming): return player.queue.hasNext
+        case #selector(removeFromLibrary): return !app.browse.showsQueue && !app.removable(targetRows.map { ids[$0] }).isEmpty
         case #selector(toggleShuffle): item.state = player.shuffle ? .on : .off
         case #selector(cycleRepeat):
             item.state = player.repeatMode == .off ? .off : .on

@@ -68,6 +68,7 @@ Colors, fonts, row height and the single-key shortcuts are in `Sources/Pips/Play
 To add music, drop folders or files onto the window, or use the File menu.
 
 To remove a folder from the library, choose it under File > Remove Folder. Its songs also leave the queue. Your music files are not touched.
+To remove a song you added by itself, right-click it and choose Remove from Library. A song inside an added folder can only be removed with its folder.
 
 Pips stores its library in `~/Library/Application Support/Pips`. Set `PIPS_DATA` to use a different folder.
 

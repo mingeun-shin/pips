@@ -140,15 +140,38 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuItemValidation
         do {
             let ids = try library.removeSource(folder)
             offline.removeAll { $0 == folder }
-            failures = []
-            message = "removed \((folder as NSString).lastPathComponent) / files not touched"
-            browse.selectedTracks.subtract(ids)
-            browse.selectedQueueRows = []
-            player.forget(ids)
-            window?.libraryChanged()
-            // Replaces the queue saved at the last quit, which may still hold the removed IDs.
-            try player.save()
+            try forget(ids, "removed \((folder as NSString).lastPathComponent) / files not touched")
         } catch { report(error) }
+    }
+
+    /// Only songs added one by one can go, because the next rescan would bring back a song from an added folder.
+    func removable(_ ids: [Int64]) -> Set<Int64> { isImporting ? [] : ((try? library.looseTracks()) ?? []).intersection(ids) }
+
+    func removeSongs(_ ids: [Int64]) {
+        let songs = removable(ids)
+        guard let first = songs.first else { return }
+        let alert = NSAlert()
+        alert.messageText = songs.count == 1 ? "Remove “\(library.track(first)?.title ?? "")” from Pips?" : "Remove \(songs.count) songs from Pips?"
+        alert.informativeText = songs.count == 1 ? "It leaves the library and the queue. The file stays where it is." : "They leave the library and the queue. The files stay where they are."
+        if songs.count < ids.count { alert.informativeText += " Selected songs that belong to an added folder are kept." }
+        alert.addButton(withTitle: "Remove")
+        alert.addButton(withTitle: "Cancel")
+        guard alert.runModal() == .alertFirstButtonReturn else { return }
+        do {
+            try library.removeTracks(songs)
+            try forget(songs, "removed \(songs.count) song\(songs.count == 1 ? "" : "s") / files not touched")
+        } catch { report(error) }
+    }
+
+    private func forget(_ ids: Set<Int64>, _ message: String) throws {
+        failures = []
+        self.message = message
+        browse.selectedTracks.subtract(ids)
+        browse.selectedQueueRows = []
+        player.forget(ids)
+        window?.libraryChanged()
+        // Replaces the queue saved at the last quit, which may still hold the removed IDs.
+        try player.save()
     }
 
     private func startImport(_ paths: [String]) {
@@ -247,6 +270,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuItemValidation
         folders.delegate = self
         let file = bar.items.last!.submenu!
         file.insertItem(withTitle: "Remove Folder", action: nil, keyEquivalent: "", at: file.indexOfItem(withTitle: "Locate Offline Folder…") + 1).submenu = folders
+        file.insertItem(withTitle: "Remove from Library…", action: #selector(MainWindow.removeFromLibrary), keyEquivalent: "", at: file.indexOfItem(withTitle: "Remove Folder") + 1)
         menu("Edit", [("Undo", Selector(("undo:")), "z"), ("Redo", Selector(("redo:")), "Z"), nil, ("Cut", #selector(NSText.cut(_:)), "x"),
                       ("Copy", #selector(NSText.copy(_:)), "c"), ("Paste", #selector(NSText.paste(_:)), "v"),
                       ("Select All", #selector(NSText.selectAll(_:)), "a"), nil, ("Find", #selector(MainWindow.focusSearch), "f")])

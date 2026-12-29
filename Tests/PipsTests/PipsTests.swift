@@ -1,4 +1,5 @@
 import AppKit
+import MediaPlayer
 import XCTest
 @testable import Pips
 
@@ -253,6 +254,12 @@ final class FakeDrag: NSObject, NSDraggingInfo {
 
 @MainActor
 final class PlayerTests: TemporaryLibraryTest {
+    /// macOS sends a real Pause when headphones come off or a media key is pressed, which used to stop tests at random.
+    override class func setUp() {
+        let center = MPRemoteCommandCenter.shared()
+        for command in [center.playCommand, center.pauseCommand, center.togglePlayPauseCommand] { command.isEnabled = false }
+    }
+
     func wait(_ what: String, _ condition: @escaping () -> Bool) async throws {
         for _ in 0..<100 { if condition() { return }; try await Task.sleep(for: .milliseconds(50)) }
         XCTFail("timed out: \(what)")
@@ -438,6 +445,59 @@ final class PlayerTests: TemporaryLibraryTest {
         XCTAssertEqual(app.visibleTracks().count, 3)
         XCTAssertEqual(app.failures, [])
         app.window?.window?.close()
+        try await wait("window release") { app.window == nil }
+    }
+
+    func testRemovingASingleSongKeepsItsFileAndFolderSongs() async throws {
+        _ = NSApplication.shared
+        let outside = folder.appending(path: "outside").path
+        try FileManager.default.createDirectory(atPath: outside, withIntermediateDirectories: true)
+        try makeWAV("in folder.wav", seconds: 20)
+        let loose = ["a loose", "b loose"].map { "\(outside)/\($0).wav" }
+        for path in loose { try FileManager.default.moveItem(atPath: makeWAV("x.wav", seconds: 20), toPath: path) }
+        let app = try AppController(libraryPath: library.path)
+        app.browse.sort = .title
+        app.showWindow()
+        let window = try XCTUnwrap(app.window)
+        app.add([music] + loose)
+        try await wait("scan") { !app.isImporting }
+        let ids = app.visibleTracks()  // a loose, b loose, in folder
+        app.player.volume = 0; app.player.shuffle = false; app.player.repeatMode = .off
+        app.player.play(ids, at: 0)
+        try await wait("audio") { app.player.elapsed > 0.1 }
+
+        let item = try XCTUnwrap(app.mainMenu().item(withTitle: "File")?.submenu?.item(withTitle: "Remove from Library…"))
+        func choose(_ selection: Set<Int64>, _ button: String) {
+            app.browse.selectedTracks = selection
+            window.reload()
+            XCTAssertTrue(window.validateMenuItem(item))
+            let press = Timer(timeInterval: 0.2, repeats: false) { _ in
+                MainActor.assumeIsolated {
+                    func buttons(_ view: NSView) -> [NSButton] { (view as? NSButton).map { [$0] } ?? view.subviews.flatMap(buttons) }
+                    NSApp.modalWindow?.contentView.map(buttons)?.first { $0.title == button }?.performClick(nil)
+                }
+            }
+            RunLoop.main.add(press, forMode: .common)
+            window.removeFromLibrary()
+        }
+        app.browse.selectedTracks = [ids[2]]
+        window.reload()
+        XCTAssertFalse(window.validateMenuItem(item), "a rescan would bring this one back")
+        choose([ids[1]], "Cancel")
+        XCTAssertEqual(app.visibleTracks(), ids)
+        choose([ids[1], ids[2]], "Remove")
+        XCTAssertEqual(app.visibleTracks(), [ids[0], ids[2]])
+        XCTAssertEqual(app.player.queue.items, [ids[0], ids[2]])
+        XCTAssertTrue(app.player.isPlaying, "removing another song does not interrupt this one")
+        choose([ids[0]], "Remove")
+        XCTAssertFalse(app.player.isPlaying)
+        XCTAssertEqual(app.player.track?.id, ids[2])
+        XCTAssertEqual(Player(library: app.library).queue.items, [ids[2]], "the saved queue forgets them")
+        app.rescan()
+        try await wait("rescan") { !app.isImporting }
+        XCTAssertEqual(app.visibleTracks(), [ids[2]], "a rescan does not bring them back")
+        XCTAssertTrue(loose.allSatisfy(FileManager.default.fileExists))
+        window.window?.close()
         try await wait("window release") { app.window == nil }
     }
 

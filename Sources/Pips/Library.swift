@@ -174,13 +174,25 @@ final class Library {
         return paths
     }
 
-    /// Files added one by one, outside every source folder.
+    /// Matches files added one by one, outside every source folder.
+    private static let isLoose = "NOT EXISTS(SELECT 1 FROM sources s WHERE tracks.path >= s.path||'/' AND tracks.path < s.path||'0')"
+
     func looseFiles() throws -> [String] {
         var paths: [String] = []
-        try db.run("SELECT path FROM tracks WHERE NOT EXISTS(SELECT 1 FROM sources s WHERE tracks.path >= s.path||'/' AND tracks.path < s.path||'0')") {
-            paths.append($0.string(0))
-        }
+        try db.run("SELECT path FROM tracks WHERE \(Self.isLoose)") { paths.append($0.string(0)) }
         return paths
+    }
+
+    func looseTracks() throws -> Set<Int64> {
+        var ids = Set<Int64>()
+        try db.run("SELECT id FROM tracks WHERE \(Self.isLoose)") { ids.insert($0.int(0)) }
+        return ids
+    }
+
+    /// The same warning about reused IDs applies as for removeSource.
+    func removeTracks(_ ids: Set<Int64>) throws {
+        try db.transaction { for id in ids { try db.run("DELETE FROM tracks WHERE id=?", [id]) } }
+        invalidate()
     }
 
     /// Overlapping folders collapse into the outermost one.
