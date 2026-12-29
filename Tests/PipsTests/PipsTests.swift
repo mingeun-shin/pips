@@ -773,9 +773,9 @@ final class PlayerTests: TemporaryLibraryTest {
                 return cell.folder.map { "\($0.name)/ \($0.count)" } ?? (cell.track!.path as NSString).lastPathComponent
             }
         }
-        func press(_ key: String, on row: Int? = nil) throws {
+        func press(_ key: String, on row: Int? = nil, _ modifiers: NSEvent.ModifierFlags = [.function, .numericPad]) throws {
             if let row { table.selectRowIndexes([row], byExtendingSelection: false) }
-            table.keyDown(with: try XCTUnwrap(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [.function, .numericPad], timestamp: 0,
+            table.keyDown(with: try XCTUnwrap(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: modifiers, timestamp: 0,
                 windowNumber: 0, context: nil, characters: key, charactersIgnoringModifiers: key, isARepeat: false, keyCode: 0)))
         }
         let left = "\u{F702}", right = "\u{F703}"
@@ -786,6 +786,10 @@ final class PlayerTests: TemporaryLibraryTest {
         XCTAssertEqual(table.selectedRowIndexes, [0], "so does a folder")
         XCTAssertEqual(app.browse.place.folders, [music + "/Joji"])
         XCTAssertEqual(rows(), ["Joji/ 4", "Mix 2/ 1", "Mix 2x/ 1", "Mix 10/ 1", "top.wav"], "2 comes before 10, and folders without songs are left out")
+        for (key, row) in [("p", 0), ("n", 1), ("n", 2), ("n", 3), ("n", 4), ("n", 4), ("p", 3), ("p", 2), ("p", 1), ("p", 0)] {
+            try press(key, .control)
+            XCTAssertEqual(table.selectedRowIndexes, [row], "Control-\(key) stops at both ends")
+        }
         try press("\r")
         XCTAssertEqual(rows(), ["BALLADS 1/ 1", "Nectar/ 2", "single.wav"])
         XCTAssertEqual(app.statusText(shown: 1, folders: 2), "2 folders / 1 track / done / 9 added or updated / 0 unchanged / 0 failed")

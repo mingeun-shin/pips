@@ -666,8 +666,20 @@ final class MainWindow: NSWindowController, NSWindowDelegate, NSTableViewDataSou
 
     override func keyDown(with event: NSEvent) { if !handleKey(event) { super.keyDown(with: event) } }
 
+    private func moveSelection(by step: Int) {
+        guard rowCount > 0 else { return }
+        let row = min(max(table.selectedRow + step, 0), rowCount - 1)
+        table.selectRowIndexes([row], byExtendingSelection: false)
+        table.scrollRowToVisible(row)
+    }
+
     private func handleKey(_ event: NSEvent) -> Bool {
-        guard event.modifierFlags.intersection([.command, .control, .option]).isEmpty else { return false }
+        let modifiers = event.modifierFlags.intersection([.command, .control, .option])
+        if modifiers == .control, let step = ["n": 1, "p": -1][event.charactersIgnoringModifiers] {
+            moveSelection(by: step)
+            return true
+        }
+        guard modifiers.isEmpty else { return false }
         switch event.charactersIgnoringModifiers {
         case " ": togglePlay()
         case "\r", "\u{3}": if table.selectedRow >= 0 { play(row: table.selectedRow) }
