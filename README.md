@@ -58,6 +58,8 @@ The music keeps playing when you close the window. Click the Dock icon to reopen
 Pips remembers the queue, the song and your place in it. It opens paused, so press Space to continue.
 It saves the queue when you quit and each time a song starts. A queue of more than 10,000 songs is saved only when you quit.
 
+Drag songs in Up Next to change their order. Select several songs to move them together.
+
 When you turn shuffle on, the current song keeps playing and Pips shuffles the rest of the queue after it.
 When you turn shuffle off, the queue returns to its original order.
 

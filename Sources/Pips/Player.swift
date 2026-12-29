@@ -178,6 +178,7 @@ final class Player {
     func playNext(_ ids: [Int64]) { queue.playNext(ids); queueEdited() }
     func addToQueue(_ ids: [Int64]) { queue.append(ids); queueEdited() }
     func removeFromQueue(_ rows: IndexSet) { queue.remove(rows); queueEdited() }
+    func moveInQueue(_ rows: IndexSet, to row: Int) { queue.move(rows, to: row); queueEdited() }
     func clearUpcoming() { queue.clearUpcoming(); queueEdited() }
 
     /// For tracks that left the library. If one of them is current, playback stops and the next track left waits, paused.

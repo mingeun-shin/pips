@@ -1,3 +1,5 @@
+import Foundation
+
 /// Ordered track IDs plus a cursor. Holds no track records, so 100,000 entries cost about 1.2 MB.
 struct Queue: Codable {
     private(set) var items: [Int64] = []
@@ -89,6 +91,15 @@ struct Queue: Codable {
             order?.remove(at: i)
             if i < cursor { cursor -= 1 }
         }
+    }
+
+    /// Moves rows to the gap before `row`, counted before the move. The current item stays current wherever it lands.
+    mutating func move(_ rows: IndexSet, to row: Int) {
+        let kept = items.indices.filter { !rows.contains($0) }
+        let positions = kept.filter { $0 < row } + rows.filter(items.indices.contains) + kept.filter { $0 >= row }
+        items = positions.map { items[$0] }
+        order = order.map { old in positions.map { old[$0] } }
+        cursor = positions.firstIndex(of: cursor) ?? 0
     }
 
     /// Drops these tracks everywhere, even the current one. The cursor then moves to the next track left, or back to the start.

@@ -163,6 +163,9 @@ final class MainWindow: NSWindowController, NSWindowDelegate, NSTableViewDataSou
     private var timer: Timer?
     private var ids: [Int64] = []
     private var restoring = false
+    private static let queueRow = NSPasteboard.PasteboardType("io.github.mingeun-shin.pips.queue-row")
+    /// Rows of Up Next being dragged. Emptied if the list changes during the drag, because they would then be other songs.
+    private var draggedRows = IndexSet()
 
     init(app: AppController) {
         self.app = app
@@ -253,6 +256,7 @@ final class MainWindow: NSWindowController, NSWindowDelegate, NSTableViewDataSou
         table.onKey = { [weak self] in self?.handleKey($0) ?? false }
         table.setAccessibilityLabel("Tracks")
         table.menu = contextMenu()
+        table.registerForDraggedTypes([Self.queueRow])
         scroll.documentView = table
         scroll.hasVerticalScroller = true
         scroll.scrollerStyle = .overlay
@@ -304,7 +308,9 @@ final class MainWindow: NSWindowController, NSWindowDelegate, NSTableViewDataSou
     func reload() {
         restoring = true
         defer { restoring = false }
+        let old = ids
         ids = app.browse.showsQueue ? player.queue.items : app.visibleTracks()
+        if ids != old { draggedRows = [] }
         table.reloadData()
         let rows = app.browse.showsQueue ? app.browse.selectedQueueRows.filteredIndexSet { $0 < ids.count }
             : app.browse.selectedTracks.isEmpty ? IndexSet() : IndexSet(ids.indices.filter { app.browse.selectedTracks.contains(ids[$0]) })
@@ -390,6 +396,39 @@ final class MainWindow: NSWindowController, NSWindowDelegate, NSTableViewDataSou
         cell.identifier = id
         configure(cell, row: row)
         return cell
+    }
+
+    // MARK: Dragging in Up Next
+
+    func tableView(_ tableView: NSTableView, pasteboardWriterForRow row: Int) -> NSPasteboardWriting? {
+        guard app.browse.showsQueue else { return nil }
+        let item = NSPasteboardItem()
+        item.setString("", forType: Self.queueRow)
+        return item
+    }
+
+    func tableView(_ tableView: NSTableView, draggingSession session: NSDraggingSession, willBeginAt screenPoint: NSPoint, forRowIndexes rows: IndexSet) {
+        draggedRows = rows
+    }
+
+    func tableView(_ tableView: NSTableView, draggingSession session: NSDraggingSession, endedAt screenPoint: NSPoint, operation: NSDragOperation) {
+        draggedRows = []
+    }
+
+    func tableView(_ tableView: NSTableView, validateDrop info: NSDraggingInfo, proposedRow row: Int, proposedDropOperation operation: NSTableView.DropOperation) -> NSDragOperation {
+        guard app.browse.showsQueue, !draggedRows.isEmpty else { return [] }
+        tableView.setDropRow(row, dropOperation: .above)
+        return .move
+    }
+
+    func tableView(_ tableView: NSTableView, acceptDrop info: NSDraggingInfo, row: Int, dropOperation: NSTableView.DropOperation) -> Bool {
+        let rows = draggedRows
+        guard app.browse.showsQueue, !rows.isEmpty else { return false }
+        saveScroll()
+        player.moveInQueue(rows, to: row)
+        let first = row - rows.count(in: 0..<row)
+        table.selectRowIndexes(IndexSet(integersIn: first..<first + rows.count), byExtendingSelection: false)
+        return true
     }
 
     private func configure(_ cell: TrackCell, row: Int) {

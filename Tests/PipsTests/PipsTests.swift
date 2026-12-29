@@ -69,6 +69,24 @@ final class QueueTests: XCTestCase {
         XCTAssertEqual(shuffled.current, 3)
     }
 
+    func testMovingKeepsTheCurrentSongAndTheOrderBeforeShuffle() {
+        for (rows, row, items) in [([4], 2, [1, 2, 5, 3, 4]), ([0, 3], 5, [2, 3, 5, 1, 4]), ([1], 0, [2, 1, 3, 4, 5]),
+                                   ([0, 2, 4], 3, [2, 1, 3, 5, 4]), ([2], 3, [1, 2, 3, 4, 5])] as [(IndexSet, Int, [Int64])] {
+            var queue = Queue()
+            queue.play([1, 2, 3, 4, 5], at: 1, shuffled: false)
+            queue.move(rows, to: row)
+            XCTAssertEqual(queue.items, items)
+            XCTAssertEqual(queue.current, 2)
+        }
+        var shuffled = Queue()
+        shuffled.play([1, 2, 3, 4, 5], at: 2, shuffled: true)
+        shuffled.move([0, 4], to: 2)
+        XCTAssertEqual(shuffled.current, 3)
+        shuffled.setShuffled(false)
+        XCTAssertEqual(shuffled.items, [1, 2, 3, 4, 5])
+        XCTAssertEqual(shuffled.current, 3)
+    }
+
     func testRepeatsRemoveAndClear() {
         var queue = Queue()
         queue.play([5, 5, 6, 5], at: 2, shuffled: false)
@@ -640,6 +658,39 @@ final class PlayerTests: TemporaryLibraryTest {
         try await wait("window release") { app.window == nil }
     }
 
+    func testDraggingReordersUpNextOnly() async throws {
+        _ = NSApplication.shared
+        for i in 1...4 { try makeWAV("\(i).wav") }
+        try await scan([music])
+        let app = try AppController(libraryPath: library.path)
+        app.player.volume = 0; app.player.shuffle = false; app.player.repeatMode = .off
+        let ids = try all().map(\.id)
+        app.player.addToQueue(ids)
+        app.showWindow()
+        let window = try XCTUnwrap(app.window), content = try XCTUnwrap(window.window?.contentView)
+        let table = try XCTUnwrap(content.subviews.compactMap { $0 as? NSScrollView }.first?.documentView as? NSTableView)
+        let drag = FakeDrag([]), session = NSDraggingSession()
+        func drop(_ rows: IndexSet, at row: Int, during change: () -> Void = {}) -> Bool {
+            window.tableView(table, draggingSession: session, willBeginAt: .zero, forRowIndexes: rows)
+            change()
+            defer { window.tableView(table, draggingSession: session, endedAt: .zero, operation: .move) }
+            return window.tableView(table, validateDrop: drag, proposedRow: row, proposedDropOperation: .above) == .move
+                && window.tableView(table, acceptDrop: drag, row: row, dropOperation: .above)
+        }
+        XCTAssertNil(window.tableView(table, pasteboardWriterForRow: 0), "library songs cannot be dragged")
+        XCTAssertFalse(drop([0], at: 2))
+        window.showQueue()
+        XCTAssertNotNil(window.tableView(table, pasteboardWriterForRow: 0))
+        XCTAssertTrue(drop([1, 3], at: 1))
+        XCTAssertEqual(app.player.queue.items, [ids[0], ids[1], ids[3], ids[2]])
+        XCTAssertEqual(table.selectedRowIndexes, [1, 2])
+        XCTAssertEqual(app.browse.selectedQueueRows, [1, 2])
+        XCTAssertFalse(drop([1], at: 0) { app.player.clearUpcoming() }, "the dragged songs left the queue")
+        XCTAssertEqual(app.player.queue.items, [ids[0]])
+        window.window?.close()
+        try await wait("window release") { app.window == nil }
+    }
+
     /// When the track started, on the system clock, worked out from its position partway through.
     private func startTime(of player: Player) -> Double {
         while true {
@@ -684,6 +735,7 @@ final class PlayerTests: TemporaryLibraryTest {
         }
         try await plays(ids[2]) { player.playNext([ids[2]]) }
         try await plays(ids[3]) { player.addToQueue([ids[3]]); player.removeFromQueue([1]) }
+        try await plays(ids[2]) { player.addToQueue([ids[2]]); player.moveInQueue([2], to: 1) }
         try await plays(ids[0]) { player.repeatMode = .one }
         player.repeatMode = .off
         try await plays(ids[0]) { player.repeatMode = .all; player.clearUpcoming() }
