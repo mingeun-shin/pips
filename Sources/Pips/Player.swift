@@ -33,6 +33,7 @@ final class Player {
         didSet {
             UserDefaults.standard.set(shuffle, forKey: "shuffle")
             queue.setShuffled(shuffle)
+            saveQuietly()
             prepareNext()
             changed()
         }
@@ -86,30 +87,39 @@ final class Player {
         var position: Double
     }
 
+    /// The queue as it is on disk. A large queue is written only when it changes, because that takes memory.
+    private var savedQueue: Queue?
+
     func save() throws {
         var saved = Saved(queue: queue, position: elapsed)
         if reachedEnd {
             saved.queue.restart()
             saved.position = 0
         }
+        if let track = saved.queue.current, let savedQueue, saved.queue.hasSameOrder(as: savedQueue) {
+            return try library.savePlace(cursor: saved.queue.cursor, track: track, position: saved.position)
+        }
         try library.savePlayback(String(decoding: JSONEncoder().encode(saved), as: UTF8.self))
+        savedQueue = saved.queue
     }
 
     func saveQuietly() {
         do { try save() } catch { NSLog("Pips could not save the queue: %@", error.localizedDescription) }
     }
 
-    /// Keeps the queue safe from a crash.
-    // shortcut: queues over 10,000 songs are saved only on quit, because encoding 100,000 adds about 18 MB. Store the cursor by itself if that matters.
-    private func saveNewSong() { if queue.items.count <= 10_000 { saveQuietly() } }
-
     /// Comes back paused. An unreadable queue is ignored, because it must never stop the app from opening.
     private func restore() {
         guard let state = try? library.savedPlayback(), let saved = try? JSONDecoder().decode(Saved.self, from: Data(state.utf8)),
               saved.queue.isValid else { return }
         queue = saved.queue
-        track = queue.current.flatMap(library.track)
+        savedQueue = queue
         startAt = saved.position
+        // The track check ignores a place left over from another queue, such as one saved by an older version.
+        if let place = try? library.savedPlace(), queue.items.indices.contains(place.cursor), queue.items[place.cursor] == place.track {
+            queue.jump(to: place.cursor)
+            startAt = place.position
+        }
+        track = queue.current.flatMap(library.track)
     }
 
     // MARK: Transport
@@ -197,6 +207,7 @@ final class Player {
 
     private func queueEdited() {
         queue.setShuffled(shuffle)
+        saveQuietly()
         prepareNext()
         changed()
     }
@@ -217,7 +228,7 @@ final class Player {
         av.insert(item, after: nil)
         started(item)
         // A restored song is already saved with its position, which the player does not know until the seek finishes.
-        if start > 0 { seek(to: start) } else { saveNewSong() }
+        if start > 0 { seek(to: start) } else { saveQuietly() }
         av.play()
         changed()
     }
@@ -294,7 +305,7 @@ final class Player {
         queue = next.queue
         track = queue.current.flatMap(library.track)
         started(next.item)
-        saveNewSong()
+        saveQuietly()
         changed()
     }
 

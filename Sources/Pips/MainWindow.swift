@@ -700,7 +700,7 @@ final class MainWindow: NSWindowController, NSWindowDelegate, NSTableViewDataSou
         let menu = NSMenu()
         for (title, action) in [("Play Folder", #selector(playFolder)), ("Play Next", #selector(playNext)), ("Add to Queue", #selector(addToQueue)),
                                 ("Remove from Queue", #selector(removeFromQueue)), ("Clear Upcoming", #selector(clearUpcoming)),
-                                ("Remove from Library…", #selector(removeFromLibrary))] {
+                                ("Show in Finder", #selector(showInFinder)), ("Remove from Library…", #selector(removeFromLibrary))] {
             menu.addItem(withTitle: title, action: action, keyEquivalent: "").target = self
         }
         return menu
@@ -718,6 +718,16 @@ final class MainWindow: NSWindowController, NSWindowDelegate, NSTableViewDataSou
         return folders(at: rows).flatMap { app.songs(under: $0.path) } + songs(at: rows)
     }
 
+    /// The folder or song that was right-clicked, or nil if its file is gone. One only, so a large selection cannot open many Finder windows.
+    var fileToShow: String? {
+        let row: IndexSet = table.clickedRow >= 0 ? [table.clickedRow] : IndexSet(table.selectedRowIndexes.prefix(1))
+        let path = folders(at: row).first?.path ?? songs(at: row).first.flatMap(app.library.track)?.path
+        return path.flatMap { FileManager.default.fileExists(atPath: $0) ? $0 : nil }
+    }
+
+    @objc func showInFinder() {
+        if let fileToShow { NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: fileToShow)]) }
+    }
     @objc func playNext() { player.playNext(targetSongs) }
     @objc func addToQueue() { player.addToQueue(targetSongs) }
     @objc func removeFromQueue() {
@@ -737,6 +747,7 @@ final class MainWindow: NSWindowController, NSWindowDelegate, NSTableViewDataSou
         case #selector(nextTrack): return !typing && player.canGoNext
         case #selector(previousTrack): return !typing && player.track != nil
         case #selector(playFolder): return !folders(at: targetRows).isEmpty
+        case #selector(showInFinder): return fileToShow != nil
         case #selector(playNext), #selector(addToQueue): return !targetRows.isEmpty
         case #selector(removeFromQueue): return app.browse.showsQueue && targetRows.contains { $0 != player.queue.cursor }
         case #selector(clearUpcoming): return player.queue.hasNext

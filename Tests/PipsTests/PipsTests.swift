@@ -4,6 +4,26 @@ import XCTest
 @testable import Pips
 
 final class QueueTests: XCTestCase {
+    func testQueueSurvivesSavingAndReadsTheOldFormat() throws {
+        var queue = Queue()
+        queue.play([5, Int64.max, 7, 7], at: 1, shuffled: true)
+        let copy = try JSONDecoder().decode(Queue.self, from: JSONEncoder().encode(queue))
+        XCTAssertEqual(copy.items, queue.items)
+        var (a, b) = (copy, queue)
+        a.setShuffled(false)
+        b.setShuffled(false)
+        XCTAssertEqual(a.items, b.items)
+        XCTAssertEqual(a.items, [5, Int64.max, 7, 7])
+        XCTAssertEqual(a.current, Int64.max)
+
+        var old = try JSONDecoder().decode(Queue.self, from: Data(#"{"items":[9,8],"cursor":1,"order":[1,0]}"#.utf8))
+        XCTAssertEqual(old.current, 8)
+        old.setShuffled(false)
+        XCTAssertEqual(old.items, [8, 9])
+        let damaged = try JSONDecoder().decode(Queue.self, from: Data(#"{"items":"AAAA","cursor":0}"#.utf8))
+        XCTAssertFalse(damaged.isValid)
+    }
+
     func testShuffleKeepsCurrentPlaysEverythingAndRestoresOrder() {
         var queue = Queue()
         let ids = (1...200).map(Int64.init)
@@ -419,6 +439,13 @@ final class PlayerTests: TemporaryLibraryTest {
         XCTAssertEqual(saved(), ids[1], "saved when one song runs into the next")
         player.next()
         XCTAssertEqual(saved(), ids[2])
+        player.addToQueue([ids[0]])
+        XCTAssertEqual(Player(library: library).queue.items, ids + [ids[0]], "edits are saved too")
+        player.playNext(Array(repeating: ids[1], count: 20_000))
+        XCTAssertEqual(Player(library: library).queue.items.count, 20_004, "even in a large queue")
+        player.clearUpcoming()
+        try library.savePlace(cursor: 0, track: ids[1], position: 3)
+        XCTAssertEqual(saved(), ids[2], "a place from another queue is ignored")
         player.seek(to: 8)
         try await wait("seek") { player.elapsed >= 8 }
         player.pause()
@@ -796,7 +823,18 @@ final class PlayerTests: TemporaryLibraryTest {
 
         XCTAssertTrue(app.statusText(shown: 0, folders: 1).hasPrefix("1 folder / done"))
 
+        let show = NSMenuItem(title: "", action: #selector(MainWindow.showInFinder), keyEquivalent: "")
+        for (row, name) in [(0, "/Joji/BALLADS 1"), (2, "/Joji/single.wav")] {
+            table.selectRowIndexes([row], byExtendingSelection: false)
+            XCTAssertEqual(window.fileToShow, music + name)
+            XCTAssertTrue(window.validateMenuItem(show))
+        }
+        try FileManager.default.moveItem(atPath: music + "/Joji/single.wav", toPath: music + "/Joji/away")
+        XCTAssertFalse(window.validateMenuItem(show), "a missing file cannot be shown")
+        try FileManager.default.moveItem(atPath: music + "/Joji/away", toPath: music + "/Joji/single.wav")
+
         table.deselectAll(nil)
+        XCTAssertFalse(window.validateMenuItem(show))
         window.playFolder()
         XCTAssertNil(app.player.track, "nothing selected")
         table.selectRowIndexes([1, 2], byExtendingSelection: false)

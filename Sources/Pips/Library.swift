@@ -113,6 +113,8 @@ final class Library {
         if version == 0 { try createSchema() }
         // Kept beside the tracks because the queue refers to their IDs. Older versions ignore this table.
         try db.run("CREATE TABLE IF NOT EXISTS playback(id INTEGER PRIMARY KEY CHECK(id=1), state TEXT NOT NULL)")
+        // Present only when it is newer than the state above.
+        try db.run("CREATE TABLE IF NOT EXISTS place(id INTEGER PRIMARY KEY CHECK(id=1), cursor INTEGER NOT NULL, track INTEGER NOT NULL, position REAL NOT NULL)")
     }
 
     private func createSchema() throws {
@@ -208,7 +210,23 @@ final class Library {
         return track
     }
 
-    func savePlayback(_ state: String) throws { try db.run("INSERT OR REPLACE INTO playback VALUES(1,?)", [state]) }
+    func savePlayback(_ state: String) throws {
+        try db.transaction {
+            try db.run("INSERT OR REPLACE INTO playback VALUES(1,?)", [state])
+            try db.run("DELETE FROM place")
+        }
+    }
+
+    /// Updates the place in the saved queue without writing the queue again.
+    func savePlace(cursor: Int, track: Int64, position: Double) throws {
+        try db.run("INSERT OR REPLACE INTO place VALUES(1,?,?,?)", [cursor, track, position])
+    }
+
+    func savedPlace() throws -> (cursor: Int, track: Int64, position: Double)? {
+        var place: (Int, Int64, Double)?
+        try db.run("SELECT cursor,track,position FROM place") { place = (Int($0.int(0)), $0.int(1), $0.double(2)) }
+        return place
+    }
 
     func savedPlayback() throws -> String? {
         var state: String?

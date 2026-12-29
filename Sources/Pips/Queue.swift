@@ -13,6 +13,9 @@ struct Queue: Codable {
     /// False for a saved queue that was damaged, which would otherwise crash on the first edit.
     var isValid: Bool { items.indices.contains(cursor) && (order == nil || order?.count == items.count) }
 
+    /// Whether only the cursor may differ.
+    func hasSameOrder(as other: Queue) -> Bool { items == other.items && order == other.order }
+
     mutating func play(_ ids: [Int64], at index: Int, shuffled: Bool) {
         items = ids
         cursor = index
@@ -115,5 +118,37 @@ struct Queue: Codable {
         guard hasNext else { return }
         items.removeSubrange((cursor + 1)...)
         order?.removeSubrange((cursor + 1)...)
+    }
+}
+
+/// Saves the lists as packed bytes, because encoding 100,000 numbers one by one takes about 18 MB.
+extension Queue {
+    private enum CodingKeys: CodingKey { case items, cursor, order }
+
+    init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        cursor = try values.decode(Int.self, forKey: .cursor)
+        // Version 0.4 and older saved plain lists.
+        if let plain = try? values.decode([Int64].self, forKey: .items) {
+            items = plain
+            order = try values.decodeIfPresent([Int32].self, forKey: .order)
+        } else {
+            items = Self.unpack(try values.decode(Data.self, forKey: .items))
+            order = try values.decodeIfPresent(Data.self, forKey: .order).map(Self.unpack)
+        }
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var values = encoder.container(keyedBy: CodingKeys.self)
+        try values.encode(items.withUnsafeBytes { Data($0) }, forKey: .items)
+        try values.encode(cursor, forKey: .cursor)
+        try values.encodeIfPresent(order.map { $0.withUnsafeBytes { Data($0) } }, forKey: .order)
+    }
+
+    private static func unpack<T: FixedWidthInteger>(_ data: Data) -> [T] {
+        let count = data.count / MemoryLayout<T>.size
+        var numbers = [T](repeating: 0, count: count)
+        numbers.withUnsafeMutableBytes { _ = data.copyBytes(to: $0, count: $0.count) }
+        return numbers
     }
 }

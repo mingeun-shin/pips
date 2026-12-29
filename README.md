@@ -3,7 +3,7 @@
 Pips is an offline macOS player for music files you already have. It draws its titles, icons and sliders as white dots on black.
 It reads your music files and never copies, moves, retags or deletes them.
 
-Pips shows your whole library in one list. It uses less than 40 MB of memory while playing, even with 100,000 songs.
+Pips shows your whole library in one list. It uses about 40 MB of memory while playing, even with 100,000 songs.
 [Measurements](#measurements) compares it with other players.
 
 Pips collects no data and never connects to the internet. It only looks in the folders and files you add.
@@ -62,7 +62,7 @@ Songs in an offline folder or on an unplugged drive are kept.
 
 The music keeps playing when you close the window. Click the Dock icon to reopen it. Press ⌘Q to quit.
 Pips remembers the queue, the song and your place in it. It opens paused, so press Space to continue.
-It saves the queue when you quit and each time a song starts. A queue of more than 10,000 songs is saved only when you quit.
+It saves the queue when you quit, when you change it and each time a song starts.
 
 Drag songs in Up Next to change their order. Select several songs to move them together.
 
@@ -86,6 +86,7 @@ add, remove or rename files in Finder, and Pips picks up the changes the next ti
 Double-click a folder to open it. Pips remembers your place in each folder until you quit.
 Double-click a song to play it and the other songs in its folder. **PLAY ALL** plays the open folder and everything in its subfolders.
 Right-click a folder to play it, play it next or add it to the queue.
+To find a song or folder on your Mac, right-click it in any tab and choose **Show in Finder**.
 Songs that you added one by one are listed under your added folders.
 
 ## Search
