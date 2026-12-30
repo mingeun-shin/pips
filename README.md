@@ -16,12 +16,9 @@ macOS may ask you to allow folder access again after an update.
 You need macOS 14 or later. Pips runs on Apple silicon and Intel Macs.
 
 1. Double-click `Pips.zip` to unzip it, then drag Pips into your Applications folder.
-2. Open Pips. macOS says that it cannot verify the app, because Pips is not registered with Apple. Click **Done**.
-3. Open **System Settings > Privacy & Security** and scroll down to the message about Pips. Click **Open Anyway** and confirm.
-4. In Pips, click **+ Add folder** and choose a folder of music. If macOS asks for access to the folder, click **Allow**.
-5. Double-click a song to play it.
-
-Do steps 2 and 3 once for each version you download.
+2. Open Pips. The first time, macOS says that it was downloaded from the internet. Click **Open**.
+3. In Pips, click **+ Add folder** and choose a folder of music. If macOS asks for access to the folder, click **Allow**.
+4. Double-click a song to play it.
 
 ## Add and remove music
 
